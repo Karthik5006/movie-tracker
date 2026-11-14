@@ -48,6 +48,9 @@ def scan_site(browser, site, movie, target):
     context = browser.new_context(locale="en-IN", timezone_id="Asia/Kolkata")
     page = context.new_page()
     page.set_default_timeout(20000)
+    widget_status = []
+    page.on("response", lambda response: widget_status.append(response.status)
+            if response.url.startswith("https://cinemas.bookmyshow.com/iframe?") else None)
     try:
         response = page.goto(site["url"], wait_until="domcontentloaded", timeout=45000)
         if response is None or response.status >= 400:
@@ -66,7 +69,16 @@ def scan_site(browser, site, movie, target):
         if frame is None:
             raise RuntimeError("Booking widget did not load")
         radios = frame.locator('input[name="flow-type"]')
-        radios.nth(1).check()
+        try:
+            # The real widget styles its radio inputs; use the visible control label.
+            frame.get_by_text("Cinemas", exact=True).click()
+            frame.wait_for_function("() => document.querySelectorAll('input[name=\"flow-type\"]')[1]?.checked")
+        except Exception:
+            try:
+                detail = " ".join(frame.locator("body").inner_text(timeout=3000).split())[:350]
+            except Exception:
+                detail = "Widget body could not be read"
+            raise RuntimeError(f"Widget controls unavailable; document HTTP statuses {widget_status}; {detail}") from None
         # Prasads asks for a location; Allu already has a single location.
         location = frame.locator('select[name="location"]')
         if location.count():

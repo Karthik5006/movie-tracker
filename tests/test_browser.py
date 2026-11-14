@@ -28,7 +28,8 @@ class BrowserTests(unittest.TestCase):
                                         html = f'<iframe src="https://cinemas.bookmyshow.com/iframe?domain={site["domain"]}"></iframe>'
                                     else:
                                         location = '<select name="location"><option value="HYD">Hyderabad</option></select>' if venue == "prasads" else ''
-                                        html = '''<input name="flow-type" type="radio"><input name="flow-type" type="radio">'''+location+f'''
+                                        html = '''<input name="flow-type" type="radio" style="display:none"><input name="flow-type" type="radio" style="display:none">
+                                        <label onclick="document.querySelectorAll('input[name=flow-type]')[1].checked=true">Cinemas</label>'''+location+f'''
                                         <select name="cinemas"><option value="{site['venue']}">Cinema</option></select>
                                         <select name="date" onchange="loadShows()"><option value="20261116">Monday</option>'''+('<option value="20261117">Tuesday</option>' if published else '')+'''</select>
                                         <div id="groups"></div>
