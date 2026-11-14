@@ -16,7 +16,6 @@ class BrowserTests(unittest.TestCase):
             if os.environ.get("CHROMIUM_PATH"):
                 options["executable_path"] = os.environ["CHROMIUM_PATH"]
             browser = p.chromium.launch(**options)
-            self.addCleanup(browser.close)
             for venue, site in SITES.items():
                 for published in (False, True):
                     with self.subTest(venue=venue, published=published):
@@ -46,3 +45,5 @@ class BrowserTests(unittest.TestCase):
                         self.assertEqual(len(result["rows"]), 2 if published else 0)
                         if published:
                             self.assertTrue(result["rows"][0]["at"].endswith("+05:30"))
+            # Close while Playwright's event loop is still running.
+            browser.close()
