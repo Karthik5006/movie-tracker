@@ -1,0 +1,42 @@
+name: Telegram notification test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/telegram-test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  send-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check required secrets without revealing values
+        run: |
+          python - <<'PY'
+          import os, sys
+          names = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
+          missing = [name for name in names if not os.environ.get(name, "").strip()]
+          if missing:
+              print("::error::Missing repository Actions secrets: " + ", ".join(missing))
+              sys.exit(1)
+          print("Both Telegram settings are available.")
+          PY
+      - name: Send clearly labelled test notification
+        run: |
+          python watch.py test-alert
+          echo "Telegram accepted the test message. Check your bot conversation."
+          echo "### Telegram accepted the test message" >> "$GITHUB_STEP_SUMMARY"
+          echo "Check your bot conversation for Cinema date watch · delivery test." >> "$GITHUB_STEP_SUMMARY"
