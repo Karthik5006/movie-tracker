@@ -1,0 +1,131 @@
+name: Cinema date watch
+
+on:
+  schedule:
+    - cron: '2-57/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: Send a clearly labelled Telegram delivery test
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['*.py', 'config.json', 'requirements.txt', '.github/workflows/date-watch.yml', 'tests/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cinema-date-watch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+  scan:
+    needs: tests
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      STATE_DIR: ${{ github.workspace }}/data
+      PYTHONUNBUFFERED: '1'
+      BROWSER_HEADLESS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Check target dates
+        id: target
+        run: echo "active=$(python watch.py active)" >> "$GITHUB_OUTPUT"
+      - name: Check Telegram configuration
+        if: steps.target.outputs.active == 'true'
+        id: telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          if [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_CHAT_ID" ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to this repository. Running inspection only.'
+          fi
+      - name: Install ordinary Chromium browser
+        if: steps.target.outputs.active == 'true'
+        run: |
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y xvfb xauth
+      - name: Test widget reading in Chromium using local fixtures
+        if: steps.target.outputs.active == 'true'
+        env:
+          RUN_BROWSER_TESTS: 'true'
+        run: python -m unittest discover -s tests -v
+      - name: Restore this project's history
+        id: restore
+        if: steps.target.outputs.active == 'true' && steps.telegram.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python state_sync.py restore
+      - name: Optional Telegram delivery test
+        if: steps.target.outputs.active == 'true' && steps.telegram.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' && inputs.test_alert
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python watch.py test-alert
+      - name: Read the official cinema website widgets
+        if: steps.target.outputs.active == 'true'
+        env:
+          READY: ${{ steps.telegram.outputs.ready }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          mode=inspect
+          if [[ "$READY" == true ]]; then mode=once; fi
+          set -o pipefail
+          xvfb-run -a python watch.py "$mode" 2>&1 | tee "$RUNNER_TEMP/date-watch.log"
+      - name: Save history even after a partial site failure
+        if: always() && steps.restore.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python state_sync.py save
+      - name: Watch status
+        if: always()
+        env:
+          ACTIVE: ${{ steps.target.outputs.active }}
+          READY: ${{ steps.telegram.outputs.ready }}
+        shell: bash
+        run: |
+          {
+            echo '### Cinema date watch'
+            if [[ "$ACTIVE" == false ]]; then
+              echo 'Target dates have passed. Site requests and alerts have stopped; edit config.json to track new dates.'
+            elif [[ "$ACTIVE" != true ]]; then
+              echo 'Configuration/setup failed; inspect the failed step.'
+            else
+              if [[ "$READY" != true ]]; then echo 'Inspection only. Add this repository’s Telegram secrets to enable alerts.'; fi
+              echo '```text'
+              if [[ -f "$RUNNER_TEMP/date-watch.log" ]]; then cat "$RUNNER_TEMP/date-watch.log"; else echo 'Scan did not start; inspect setup/history errors.'; fi
+              echo '```'
+              echo 'UNKNOWN means the widget could not be verified, not that the movie is absent. Show listings do not confirm seat availability.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
