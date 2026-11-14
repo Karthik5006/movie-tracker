@@ -18,7 +18,7 @@ The project is independent of `showtime-bell`. It does not import that project, 
 1. In this repository, open **Settings → Secrets and variables → Actions**, and add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Secrets from another repository are not copied automatically. Reuse your existing bot and chat to receive alerts in the same conversation. Keep secret values out of project files and issues.
 2. Open **Actions → Cinema date watch → Run workflow**. Enable the optional delivery test if desired. The run summary shows each cinema's published dates and target-date status. The delivery test confirms Telegram only.
 
-A push to `main` starts an initial check. Without Telegram secrets it runs an inspection only. Scheduled checks request a run every five minutes.
+A push to `main` starts an initial check. Without Telegram secrets it runs an inspection only. Scheduled checks request a run every 30 minutes.
 
 ## Alerts
 
@@ -36,7 +36,7 @@ The browser opens `https://www.allucinemas.com/` and `https://prasadz.com/`, cho
 
 The workflow uses an ordinary Chromium browser. There are no proxy subscriptions, WARP setup, relays, fingerprint changes, CAPTCHA solving, or checkout automation. If the widget blocks GitHub's connection, the run reports UNKNOWN and keeps prior history. Success in the browser used during development does not prove GitHub-runner access.
 
-GitHub Actions requests a check every five minutes. GitHub may delay or skip scheduled runs. Public repository schedules can be disabled after 60 days without repository activity. This is not an instant-alert service.
+GitHub Actions requests a check every 30 minutes. GitHub may delay or skip scheduled runs. Public repository schedules can be disabled after 60 days without repository activity. This is not an instant-alert service.
 
 Watch history is a public-listing SQLite database on the new repository's separate `cinema-date-state` branch. It contains no Telegram token, chat ID, browser cookies or other credentials. State API failures stop the scan instead of silently starting a new history. Keep one workflow writer and do not delete the state branch unless you intend to reset deduplication.
 
