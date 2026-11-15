@@ -71,3 +71,25 @@ python watch.py inspect
 The first command tests date opening, movie additions, independent target dates, deduplication, restart/retry, expired watches, parser failures, coverage warnings and state persistence. The browser test uses local fixture responses to exercise both layouts and asynchronous show loading. `inspect` is the live, credential-free site-access check.
 
 Use Python 3.12 or newer. On Linux, `python -m playwright install --with-deps chromium` installs browser libraries. The Action runs Chromium under Xvfb; on a local desktop set `BROWSER_HEADLESS=false` to see it. `CHROMIUM_PATH` can point to an existing Chromium installation.
+
+## Email alerts when polling fails or stops
+
+There are two different cases:
+
+- A workflow starts and fails: GitHub can email you. Open https://github.com/settings/notifications, enable Email under System → Actions, and select Only notify for failed workflows. Ensure you are watching this repository.
+- GitHub never starts a scheduled workflow: no job exists to fail. Use the optional independent Healthchecks.io monitor below. Another GitHub timer cannot reliably detect a failure of the same scheduler.
+
+### Independent missing-run monitor
+
+1. Create a free Hobbyist account at https://healthchecks.io/ using the email address where you want outage alerts.
+2. Create a check named Movie tracker. Choose a Simple schedule: Period **30 minutes**, Grace Time **30 minutes**. Enable and verify its Email integration. This alerts after approximately **60 minutes without a successful completion**, rather than treating a small GitHub delay as an outage.
+3. Copy the check's UUID-based ping URL, shaped like `https://hc-ping.com/<uuid>`. Add it as the repository Actions secret `WATCH_HEARTBEAT_URL`. Keep the real URL private; someone who has it can spoof health signals.
+4. Run Cinema date watch manually. The last step must report that the independent monitor accepted the success signal, and the check should become Up.
+
+The integration is inactive until you provide the secret and configure email in Healthchecks.io. Creating the code does not create an external account or enable email.
+
+A success signal requires a successful movie scan, Telegram settings present, and saved history. A completed failed run signals failure; a run that never starts, times out before the final step, or fails its prerequisite tests is detected by the external monitor's missing-ping timer. These pings send no movie listings, Telegram token, chat ID, or workflow logs. During normal target-date expiry, successful lightweight workflow runs continue sending a success signal because idle expiry is expected. If you intentionally disable the workflow, pause the Healthchecks.io check too.
+
+To test missing-run detection, temporarily pause the workflow for longer than the Period plus Grace Time, confirm the external email, then re-enable it and run a scan. Do not intentionally stop the movie tracker during a ticket-opening window. An alert tells you to investigate and run the workflow; it does not automatically restart GitHub.
+
+The external monitor is a separate dependency and cannot guarantee email delivery. It improves detection of silent scheduler gaps; it does not make GitHub run checks on time.

@@ -92,6 +92,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python watch.py test-alert
       - name: Read the official cinema website widgets
+        id: scan
         if: steps.target.outputs.active == 'true'
         env:
           READY: ${{ steps.telegram.outputs.ready }}
@@ -104,6 +105,7 @@ jobs:
           set -o pipefail
           xvfb-run -a python watch.py "$mode" 2>&1 | tee "$RUNNER_TEMP/date-watch.log"
       - name: Save history even after a partial site failure
+        id: save
         if: always() && steps.restore.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,3 +131,15 @@ jobs:
               echo 'UNKNOWN means the widget could not be verified, not that the movie is absent. Show listings do not confirm seat availability.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The external monitor can send email even when GitHub never starts a run.
+      - name: Report workflow health to the independent monitor
+        if: always()
+        env:
+          WATCH_HEARTBEAT_URL: ${{ secrets.WATCH_HEARTBEAT_URL }}
+          WATCH_JOB_STATUS: ${{ job.status }}
+          WATCH_ACTIVE: ${{ steps.target.outputs.active }}
+          WATCH_READY: ${{ steps.telegram.outputs.ready }}
+          WATCH_SCAN: ${{ steps.scan.outcome }}
+          WATCH_SAVED: ${{ steps.save.outcome }}
+        run: python3 heartbeat.py
