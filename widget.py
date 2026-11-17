@@ -72,9 +72,19 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
             raise RuntimeError("Booking widget did not load")
         radios = frame.locator('input[name="flow-type"]')
         try:
+            # Wait for a real option loaded by the widget before clicking its flow switch.
+            # Clicking server-rendered labels before hydration can otherwise be ignored.
+            frame.wait_for_function("""() => [...document.querySelectorAll('select option')]
+                .some(o => !o.disabled && o.value && o.value !== 'disabled')""")
             # The real widget styles its radio inputs; use the visible control label.
             frame.get_by_text("Cinemas", exact=True).click()
-            frame.wait_for_function("() => document.querySelectorAll('input[name=\"flow-type\"]')[1]?.checked")
+            checked = "() => document.querySelectorAll('input[name=\"flow-type\"]')[1]?.checked"
+            try:
+                frame.wait_for_function(checked, timeout=1500)
+            except Exception:
+                # A single ordinary click retry handles a label clicked during hydration.
+                frame.get_by_text("Cinemas", exact=True).click()
+                frame.wait_for_function(checked, timeout=10000)
         except Exception:
             try:
                 detail = " ".join(frame.locator("body").inner_text(timeout=3000).split())[:350]
