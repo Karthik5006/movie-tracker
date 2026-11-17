@@ -36,8 +36,12 @@ class BrowserTests(unittest.TestCase):
                                         <script>function loadShows(){document.querySelector('#groups').innerHTML='';setTimeout(()=>{
                                         document.querySelector('#groups').innerHTML=`<div class="styles__ShowTimeList-sc-123">
                                         <div class="styles__VenueTitle-sc-123">Ramayana (3D)(Hindi) - Hindi</div>
-                                        <div class="styles__ShowTimePills-sc-123"><div class="styles__Pills-sc-123">12:25 PM</div><div class="styles__Pills-sc-123">07:25 PM</div></div>
-                                        </div>`;},100);}</script>'''
+                                        <div id="pills" class="styles__ShowTimePills-sc-123"></div>
+                                        </div>`;
+                                        setTimeout(()=>{
+                                        document.querySelector('#pills').innerHTML='<div class="styles__Pills-sc-123">12:25 PM</div><div class="styles__Pills-sc-123">07:25 PM</div>';
+                                        },250);
+                                        },100);}</script>'''
                                     request.fulfill(status=200, content_type="text/html", body=html)
                                 context.route("**/*", route)
                                 return context

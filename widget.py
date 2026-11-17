@@ -102,6 +102,16 @@ def scan_site(browser, site, movie, target):
             return {"listed": False, "rows": [], "dates": sorted(d.isoformat() for d in published)}
         frame.locator('select[name="date"]').select_option(option["value"])
         frame.wait_for_selector(GROUPS, state="visible")
+        # A visible movie container can arrive before its showtime pills.
+        # Wait for complete groups instead of treating a partial render as a bad schedule.
+        frame.wait_for_function("""() => {
+            const groups = [...document.querySelectorAll('div[class*="__ShowTimeList-"]')];
+            return groups.length > 0 && groups.every(el =>
+                el.querySelector('[class*="__VenueTitle-"]')?.textContent?.trim()
+                && el.querySelectorAll('div[class*="__Pills-"]').length > 0
+                && [...el.querySelectorAll('div[class*="__Pills-"]')]
+                    .every(p => p.textContent.trim()));
+        }""")
         if frame.locator('select[name="date"]').input_value() != target.strftime("%Y%m%d"):
             raise ValueError("Widget changed the selected date")
         groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
