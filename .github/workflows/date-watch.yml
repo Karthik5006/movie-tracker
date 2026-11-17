@@ -1,4 +1,4 @@
-name: Cinema date watch
+name: Movie title alerts
 
 on:
   schedule:
@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Check target dates
+      - name: Check movie watchlist
         id: target
         run: echo "active=$(python watch.py active)" >> "$GITHUB_OUTPUT"
       - name: Check Telegram configuration
@@ -118,9 +118,9 @@ jobs:
         shell: bash
         run: |
           {
-            echo '### Cinema date watch'
+            echo '### Movie title alerts'
             if [[ "$ACTIVE" == false ]]; then
-              echo 'Target dates have passed. Site requests and alerts have stopped; edit config.json to track new dates.'
+              echo 'The movie watchlist is empty. Edit config.json to resume alerts.'
             elif [[ "$ACTIVE" != true ]]; then
               echo 'Configuration/setup failed; inspect the failed step.'
             else

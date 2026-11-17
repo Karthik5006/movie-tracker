@@ -1,4 +1,4 @@
-"""Independent single-movie watch with durable alert queue."""
+"""Movie-title watch across all published dates, with a durable alert queue."""
 import argparse
 import json
 import os
@@ -10,16 +10,17 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from widget import IST, SITES, scan_site
+from widget import IST, SITES, scan_watchlist
 
 
 def config():
     value = json.loads(Path(__file__).with_name("config.json").read_text())
-    movie = os.environ.get("MOVIE_TITLE", "").strip() or value["movie"]
-    dates = {venue: date.fromisoformat(os.environ.get(venue.upper()+"_DATE", "").strip() or value["dates"][venue]) for venue in SITES}
-    if not movie.strip() or len(movie) > 120:
-        raise ValueError("Movie title must contain 1–120 characters")
-    return movie.strip(), dates
+    override = os.environ.get("MOVIE_TITLE", "").strip()
+    movies = [override] if override else value.get("movies")
+    if not isinstance(movies, list) or len(movies) > 20 or any(
+            not isinstance(movie, str) or not movie.strip() or len(movie) > 120 for movie in movies):
+        raise ValueError("movies must be a list of up to 20 nonempty titles, each at most 120 characters")
+    return list({movie.strip().casefold(): movie.strip() for movie in movies}.values())
 
 
 def database(path):
@@ -42,7 +43,7 @@ def enqueue(db, scope, day, key, message):
                (key, scope, day.isoformat(), message))
 
 
-def observe(db, venue, movie, day, observation, now=None):
+def observe(db, venue, movie, day, observation, now=None, notify_date=True):
     now = now or datetime.now(IST)
     scope = scope_key(venue, movie, day)
     site = SITES[venue]
@@ -60,6 +61,8 @@ def observe(db, venue, movie, day, observation, now=None):
         db.execute("INSERT INTO scopes VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET listed=MAX(listed,excluded.listed)",
                    (scope, int(observation["listed"])))
         head = f"{movie} watch · {site['name']}\n{day.strftime('%A, %d %B %Y')} · IST"
+        if not new and not notify_date:
+            return
         if first_listing:
             body = "Date listings are available.\n"
             body += f"{movie} shows listed:" if new else f"No {movie} shows listed yet. I will keep checking."
@@ -125,16 +128,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["once", "inspect", "active", "test-alert"])
     args = parser.parse_args()
-    movie, dates = config()
+    movies = config()
     today = datetime.now(IST).date()
     if args.command == "active":
-        print("true" if any(today <= day for day in dates.values()) else "false")
+        print("true" if movies else "false")
         return 0
     if args.command == "test-alert":
-        send(f"Cinema date watch · delivery test\nWatching {movie}: Allu {dates['allu']}, Prasads {dates['prasads']}. This confirms Telegram delivery only.")
+        send(f"Cinema title watch · delivery test\nWatching {', '.join(movies)} at Allu and Prasads across all published dates. This confirms Telegram delivery only.")
         return 0
-    if all(today > day for day in dates.values()):
-        print("All target dates have passed; no site requests or alerts sent.")
+    if not movies:
+        print("Movie watchlist is empty; no site requests or alerts sent.")
         return 0
     inspect = args.command == "inspect"
     directory = Path(os.environ.get("STATE_DIR", "data"))
@@ -143,6 +146,7 @@ def main():
     failures = 0
     verified = set()
     active_keys = set()
+    health_scopes = set()
     from playwright.sync_api import sync_playwright
     try:
         with sync_playwright() as p:
@@ -152,32 +156,35 @@ def main():
             browser = p.chromium.launch(**options)
             try:
                 for venue, site in SITES.items():
-                    day = dates[venue]
-                    if today > day:
-                        print(f"{site['name']}: target {day} has passed; skipping.", flush=True)
-                        continue
+                    health_name = ", ".join(movies)
+                    health_scopes.add(scope_key(venue, health_name, today))
                     try:
-                        observation = scan_site(browser, site, movie, day)
-                        print(f"{site['name']} · {day}: "+("date listed" if observation["listed"] else "date not published")+
-                              f"; {len(observation['rows'])} {movie} shows; calendar: {', '.join(observation['dates'])}", flush=True)
-                        for row in observation["rows"]:
-                            print("  "+row["at"]+" · "+row["title"], flush=True)
-                        verified.add(scope_key(venue, movie, day))
-                        active_keys.update(scope_key(venue, movie, day)+"|"+r["title"]+"|"+r["at"] for r in observation["rows"] if datetime.fromisoformat(r["at"]) > datetime.now(IST))
+                        catalog = scan_watchlist(browser, site, movies)
+                        print(f"{site['name']} · published dates: {', '.join(catalog['dates'])}", flush=True)
+                        for day, observations in catalog["days"].items():
+                            for movie, observation in observations.items():
+                                print(f"{site['name']} · {day}: {len(observation['rows'])} {movie} shows", flush=True)
+                                for row in observation["rows"]:
+                                    print("  "+row["at"]+" · "+row["title"], flush=True)
+                                verified.add(scope_key(venue, movie, day))
+                                active_keys.update(scope_key(venue, movie, day)+"|"+r["title"]+"|"+r["at"] for r in observation["rows"] if datetime.fromisoformat(r["at"]) > datetime.now(IST))
+                                if not inspect:
+                                    observe(db, venue, movie, day, observation, notify_date=False)
+                        for day, error in catalog["errors"].items():
+                            print(f"{site['name']} · {day}: UNKNOWN · {error}", flush=True)
+                        failures += len(catalog["errors"])
                         if not inspect:
-                            observe(db, venue, movie, day, observation)
-                            health(db, venue, movie, day, False)
+                            health(db, venue, health_name, today, bool(catalog["errors"]))
                     except Exception as error:
                         failures += 1
                         print(f"{site['name']}: UNKNOWN · {type(error).__name__}: {str(error).splitlines()[0]}", flush=True)
                         if not inspect:
-                            health(db, venue, movie, day, True)
+                            health(db, venue, health_name, today, True)
                 if not inspect:
                     # Do not send stale movie events from a currently failed site.
                     # Coverage warnings may still be delivered for those failed scopes.
-                    all_scopes = {scope_key(v, movie, d) for v, d in dates.items() if today <= d}
                     for key, scope, message in db.execute("SELECT key,scope,message FROM queue WHERE sent=0").fetchall():
-                        if "|health|" in key and scope in all_scopes:
+                        if "|health|" in key and scope in health_scopes:
                             send(message)
                             with db:
                                 db.execute("UPDATE queue SET sent=1 WHERE key=?", (key,))
@@ -195,3 +202,4 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"Stopped: {type(error).__name__}: {str(error).splitlines()[0]}", file=sys.stderr)
         sys.exit(1)
+

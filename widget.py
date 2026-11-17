@@ -19,13 +19,15 @@ EXTRACT = """els => els.map(el => ({
 }))"""
 
 
-def matching_title(title, movie):
+def matching_title(title, movie, family=False):
     # DNK matches DNK - Telugu / DNK (2D) - Telugu, but not DNK 2 or another title.
     name = re.split(r"\s+-\s+|\(", title, maxsplit=1)[0].strip()
+    if family:
+        return bool(re.match(r"^"+re.escape(movie.strip())+r"(?:\s|:|$)", name, re.I))
     return name.casefold() == movie.strip().casefold()
 
 
-def parse_groups(groups, movie, target):
+def parse_groups(groups, movie, target, family=False):
     rows = []
     if not groups:
         raise ValueError("Schedule did not contain recognizable movie groups")
@@ -38,12 +40,12 @@ def parse_groups(groups, movie, target):
                 stamp = datetime.strptime(target.isoformat()+" "+clock, "%Y-%m-%d %I:%M %p")
             except (ValueError, TypeError):
                 raise ValueError("Unrecognized showtime; schedule remains unverified") from None
-            if matching_title(title, movie):
+            if matching_title(title, movie, family=family):
                 rows.append({"title": title, "at": stamp.replace(tzinfo=IST).isoformat()})
     return sorted({(r["title"], r["at"]): r for r in rows}.values(), key=lambda r: r["at"])
 
 
-def scan_site(browser, site, movie, target):
+def _scan_catalog(browser, site, movie_specs, target=None, today=None):
     """No direct booking pages, seat layouts, login, checkout or alternate feeds."""
     context = browser.new_context(locale="en-IN", timezone_id="Asia/Kolkata")
     page = context.new_page()
@@ -97,25 +99,47 @@ def scan_site(browser, site, movie, target):
         published = {datetime.strptime(o["value"], "%Y%m%d").date(): o for o in options}
         if not published:
             raise ValueError("Date calendar could not be verified")
-        option = published.get(target)
-        if option is None or option["disabled"]:
-            return {"listed": False, "rows": [], "dates": sorted(d.isoformat() for d in published)}
-        frame.locator('select[name="date"]').select_option(option["value"])
-        frame.wait_for_selector(GROUPS, state="visible")
-        # A visible movie container can arrive before its showtime pills.
-        # Wait for complete groups instead of treating a partial render as a bad schedule.
-        frame.wait_for_function("""() => {
-            const groups = [...document.querySelectorAll('div[class*="__ShowTimeList-"]')];
-            return groups.length > 0 && groups.every(el =>
-                el.querySelector('[class*="__VenueTitle-"]')?.textContent?.trim()
-                && el.querySelectorAll('div[class*="__Pills-"]').length > 0
-                && [...el.querySelectorAll('div[class*="__Pills-"]')]
-                    .every(p => p.textContent.trim()));
-        }""")
-        if frame.locator('select[name="date"]').input_value() != target.strftime("%Y%m%d"):
-            raise ValueError("Widget changed the selected date")
-        groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
-        rows = parse_groups(groups, movie, target)
-        return {"listed": True, "rows": rows, "dates": sorted(d.isoformat() for d in published)}
+        today = today or datetime.now(IST).date()
+        desired = [target] if target else sorted(day for day, option in published.items()
+                                                if day >= today and not option["disabled"])
+        days, errors = {}, {}
+        for day in desired:
+            option = published.get(day)
+            if option is None or option["disabled"]:
+                days[day] = {movie: {"listed": False, "rows": []} for movie, _ in movie_specs}
+                continue
+            try:
+                frame.locator('select[name="date"]').select_option(option["value"])
+                frame.wait_for_selector(GROUPS, state="visible")
+                frame.wait_for_function("""() => {
+                    const groups = [...document.querySelectorAll('div[class*="__ShowTimeList-"]')];
+                    return groups.length > 0 && groups.every(el =>
+                        el.querySelector('[class*="__VenueTitle-"]')?.textContent?.trim()
+                        && el.querySelectorAll('div[class*="__Pills-"]').length > 0
+                        && [...el.querySelectorAll('div[class*="__Pills-"]')]
+                            .every(p => p.textContent.trim()));
+                }""")
+                if frame.locator('select[name="date"]').input_value() != day.strftime("%Y%m%d"):
+                    raise ValueError("Widget changed the selected date")
+                groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
+                days[day] = {movie: {"listed": True, "rows": parse_groups(groups, movie, day, family=family)}
+                             for movie, family in movie_specs}
+            except Exception as error:
+                errors[day] = f"{type(error).__name__}: {str(error).splitlines()[0]}"
+        return {"days": days, "errors": errors, "dates": sorted(d.isoformat() for d in published)}
     finally:
         context.close()
+
+
+def scan_site(browser, site, movie, target):
+    """Compatibility helper for an exact title and one date."""
+    result = _scan_catalog(browser, site, [(movie, False)], target=target)
+    if target in result["errors"]:
+        raise ValueError(result["errors"][target])
+    return dict(result["days"][target][movie], dates=result["dates"])
+
+
+def scan_watchlist(browser, site, movies, today=None):
+    """Visit each currently published date once and match all requested titles."""
+    return _scan_catalog(browser, site, [(movie, True) for movie in movies], today=today)
+
