@@ -76,14 +76,21 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
             # Clicking server-rendered labels before hydration can otherwise be ignored.
             frame.wait_for_function("""() => [...document.querySelectorAll('select option')]
                 .some(o => !o.disabled && o.value && o.value !== 'disabled')""")
-            # The real widget styles its radio inputs; use the visible control label.
-            frame.get_by_text("Cinemas", exact=True).click()
+            # Prefer the actual radio when visible. Some themes do not associate
+            # their text label with the input, while others visually hide the radio.
+            def choose_cinemas():
+                control = radios.nth(1)
+                if control.is_visible():
+                    control.click()
+                else:
+                    frame.get_by_text("Cinemas", exact=True).click()
+            choose_cinemas()
             checked = "() => document.querySelectorAll('input[name=\"flow-type\"]')[1]?.checked"
             try:
                 frame.wait_for_function(checked, timeout=1500)
             except Exception:
                 # A single ordinary click retry handles a label clicked during hydration.
-                frame.get_by_text("Cinemas", exact=True).click()
+                choose_cinemas()
                 frame.wait_for_function(checked, timeout=10000)
         except Exception:
             try:
