@@ -89,8 +89,9 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
             try:
                 frame.wait_for_function(checked, timeout=1500)
             except Exception:
-                # A single ordinary click retry handles a label clicked during hydration.
-                choose_cinemas()
+                # The widget can visually hide its real radio without associating
+                # the label. Activate that input's ordinary DOM click handler.
+                radios.nth(1).evaluate("element => element.click()")
                 frame.wait_for_function(checked, timeout=10000)
         except Exception:
             try:
