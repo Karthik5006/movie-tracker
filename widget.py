@@ -1,5 +1,6 @@
 """Read the booking widgets embedded on the two official cinema websites."""
 import re
+import json
 from datetime import date, datetime
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -51,6 +52,8 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
     page = context.new_page()
     page.set_default_timeout(20000)
     widget_status = []
+    script_errors = []
+    page.on('pageerror', lambda error: script_errors.append(str(error)[:300]) if len(script_errors) < 6 else None)
     page.on("response", lambda response: widget_status.append(response.status)
             if response.url.startswith("https://cinemas.bookmyshow.com/iframe?") else None)
     try:
@@ -71,6 +74,7 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
         if frame is None:
             raise RuntimeError("Booking widget did not load")
         radios = frame.locator('input[name="flow-type"]')
+        stage = 'waiting for populated options'
         try:
             # Wait for a real option loaded by the widget before clicking its flow switch.
             # Clicking server-rendered labels before hydration can otherwise be ignored.
@@ -84,21 +88,29 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
                     control.click()
                 else:
                     frame.get_by_text("Cinemas", exact=True).click()
+            stage = 'clicking cinema radio'
             choose_cinemas()
+            stage = 'verifying cinema radio'
             checked = "() => document.querySelectorAll('input[name=\"flow-type\"]')[1]?.checked"
             try:
                 frame.wait_for_function(checked, timeout=1500)
             except Exception:
                 # The widget can visually hide its real radio without associating
                 # the label. Activate that input's ordinary DOM click handler.
+                stage = 'activating cinema radio handler'
                 radios.nth(1).evaluate("element => element.click()")
                 frame.wait_for_function(checked, timeout=10000)
-        except Exception:
+        except Exception as error:
+            original = f"{type(error).__name__}: {str(error).splitlines()[0]}"
+            try:
+                radio_state = radios.evaluate_all("els=>els.map(e=>({checked:e.checked,html:e.outerHTML,visible:!!(e.offsetWidth||e.offsetHeight)}))")
+            except Exception:
+                radio_state = []
             try:
                 detail = " ".join(frame.locator("body").inner_text(timeout=3000).split())[:350]
             except Exception:
                 detail = "Widget body could not be read"
-            raise RuntimeError(f"Widget controls unavailable; document HTTP statuses {widget_status}; {detail}") from None
+            raise RuntimeError(f"Widget controls unavailable at {stage}; {original}; HTTP {widget_status}; radios={json.dumps(radio_state)}; script_errors={json.dumps(script_errors)}; {detail}") from None
         # Prasads asks for a location; Allu already has a single location.
         location = frame.locator('select[name="location"]')
         if location.count():
