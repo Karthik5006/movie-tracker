@@ -1,12 +1,12 @@
 # Movie Title Alerts
 
-Telegram alerts for **Dune** and **Avengers** at **Allu Cinemas, Kokapet** and **Prasads Multiplex, Hyderabad**.
+Telegram alerts for **Dune: Part Three (Dune 3)** and **Avengers: Doomsday** at **Allu Cinemas, Kokapet** and **Prasads Multiplex, Hyderabad**.
 
 ## What is tracked
 
 The tracker reads every enabled, current or future date published in the booking widgets on the cinemas' official websites. There is no configured date limit and no November/December cutoff. It checks all languages and formats.
 
-Title matching is case-insensitive and accepts a title followed by a space, colon, format or language. For example, Dune matches `Dune`, `Dune: Part Three` and `Dune Part Two`; Avengers matches `Avengers: Doomsday` and `Avengers Endgame`. It does not match unrelated words such as Dunebuggy. This watches Avengers titles, not every Marvel film.
+Matching ignores case, punctuation, and language/format suffixes. Dune 3 also accepts `Dune: Part Three`, `Dune Part 3` and `Dune Part III`. Avengers: Doomsday accepts the title with or without its colon. Dune Part Two, Avengers Endgame, Secret Wars, and other movies are excluded. All languages and formats of the two requested films are included.
 
 A new matching date/time/title at either cinema sends a Telegram alert with the listing and official cinema link. Matching future shows already listed on the first scan also alert. Each successful alert is remembered, so unchanged shows are not repeatedly sent. Dates containing no matching movie remain silent. A failure after Telegram accepts a message but before history is saved can still cause a repeat.
 
@@ -16,7 +16,7 @@ The earlier Ramayana test is finished. Its stored delivery history is retained, 
 
 ```json
 {
-  "movies": ["Dune", "Avengers"]
+  "movies": ["Dune: Part Three", "Avengers: Doomsday"]
 }
 ```
 
@@ -65,4 +65,5 @@ RUN_BROWSER_TESTS=true python -m unittest discover -s tests -v
 python watch.py inspect
 ```
 
-Tests cover title families, all published dates, multiple movies, unrelated dates staying silent, new-show alerts, deduplication, retry after restart, incomplete date reads, state persistence and optional monitoring. Browser fixtures include delayed showtime rendering and a bad date alongside valid dates. The Action runs live Chromium under Xvfb.
+Tests cover the requested titles and aliases, all published dates, multiple movies, unrelated dates staying silent, new-show alerts, deduplication after narrowing the watchlist, retry after restart, incomplete date reads, state persistence and optional monitoring. Browser fixtures include delayed showtime rendering, a bad date alongside valid dates, controls below the fold, an initially empty movie selector, and paused animation-frame callbacks. The Action runs live Chromium under Xvfb.
+

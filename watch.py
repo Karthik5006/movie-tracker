@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from widget import IST, SITES, scan_watchlist
+from widget import IST, SITES, TITLE_ALIASES, normalized_title, scan_watchlist
 
 
 def config():
@@ -35,7 +35,14 @@ def database(path):
 
 
 def scope_key(venue, movie, day):
-    return f"{venue}|{movie.casefold()}|{day.isoformat()}"
+    # Keep the original watch IDs when narrowing a franchise watch. The complete
+    # listing title is also part of each event key, so sent shows stay deduplicated.
+    key = movie.casefold()
+    for canonical, aliases in TITLE_ALIASES.items():
+        if normalized_title(movie) in aliases:
+            key = canonical.split()[0]
+            break
+    return f"{venue}|{key}|{day.isoformat()}"
 
 
 def enqueue(db, scope, day, key, message):
@@ -103,6 +110,7 @@ def send(message):
 
 def deliver(db, scopes, notify=send, today=None, active_keys=None):
     today = today or datetime.now(IST).date()
+    delivered = 0
     for key, scope, day, message in db.execute("SELECT key,scope,day,message FROM queue WHERE sent=0 ORDER BY rowid").fetchall():
         if scope not in scopes or day < today.isoformat():
             continue
@@ -111,6 +119,8 @@ def deliver(db, scopes, notify=send, today=None, active_keys=None):
         notify(message)
         with db:
             db.execute("UPDATE queue SET sent=1 WHERE key=?", (key,))
+        delivered += 1
+    return delivered
 
 
 def health(db, venue, movie, day, failed):
@@ -188,7 +198,8 @@ def main():
                             send(message)
                             with db:
                                 db.execute("UPDATE queue SET sent=1 WHERE key=?", (key,))
-                    deliver(db, verified, active_keys=active_keys)
+                    delivered = deliver(db, verified, active_keys=active_keys)
+                    print(f"Telegram accepted {delivered} new-show alerts; previously sent shows are not repeated.", flush=True)
             finally:
                 browser.close()
     finally:
@@ -202,4 +213,5 @@ if __name__ == "__main__":
     except Exception as error:
         print(f"Stopped: {type(error).__name__}: {str(error).splitlines()[0]}", file=sys.stderr)
         sys.exit(1)
+
 

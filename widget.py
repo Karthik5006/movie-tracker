@@ -6,6 +6,10 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
+TITLE_ALIASES = {
+    "dune part three": {"dune part three", "dune three", "dune 3", "dune part 3", "dune iii", "dune part iii"},
+    "avengers doomsday": {"avengers doomsday"},
+}
 SITES = {
     "allu": {"name": "Allu Cinemas, Kokapet", "url": "https://www.allucinemas.com/",
              "domain": "www.allucinemas.com", "venue": "ALUC"},
@@ -20,9 +24,17 @@ EXTRACT = """els => els.map(el => ({
 }))"""
 
 
+def normalized_title(title):
+    return " ".join(re.findall(r"\w+", title.casefold()))
+
+
 def matching_title(title, movie, family=False):
     # DNK matches DNK - Telugu / DNK (2D) - Telugu, but not DNK 2 or another title.
     name = re.split(r"\s+-\s+|\(", title, maxsplit=1)[0].strip()
+    requested = normalized_title(movie)
+    for aliases in TITLE_ALIASES.values():
+        if requested in aliases:
+            return normalized_title(name) in aliases
     if family:
         return bool(re.match(r"^"+re.escape(movie.strip())+r"(?:\s|:|$)", name, re.I))
     return name.casefold() == movie.strip().casefold()
@@ -74,34 +86,27 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
         if frame is None:
             raise RuntimeError("Booking widget did not load")
         radios = frame.locator('input[name="flow-type"]')
-        stage = 'waiting for populated options'
+        stage = 'opening cinema controls'
         try:
-            # Wait for a real option loaded by the widget before clicking its flow switch.
-            # Clicking server-rendered labels before hydration can otherwise be ignored.
-            frame.wait_for_function("""() => [...document.querySelectorAll('select option')]
-                .some(o => !o.disabled && o.value && o.value !== 'disabled')""")
-            # Prefer the actual radio when visible. Some themes do not associate
-            # their text label with the input, while others visually hide the radio.
-            def choose_cinemas():
-                control = radios.nth(1)
-                if control.is_visible():
-                    control.click()
-                else:
-                    frame.get_by_text("Cinemas", exact=True).click()
-            stage = 'clicking cinema radio'
-            choose_cinemas()
-            stage = 'verifying cinema radio'
-            checked = "() => document.querySelectorAll('input[name=\"flow-type\"]')[1]?.checked"
+            # The widget can start below the fold. RAF-based polling may stop
+            # in an offscreen iframe, even though its DOM has already loaded.
+            # Cinema mode does not depend on the Movies dropdown being populated.
+            frame_element.scroll_into_view_if_needed()
+            label = frame.get_by_text("Cinemas", exact=True)
             try:
-                frame.wait_for_function(checked, timeout=1500)
+                label.click(timeout=6000)
+                frame.locator('select[name="cinemas"]').wait_for(state="attached", timeout=4000)
             except Exception:
-                # The widget can visually hide its real radio without associating
-                # the label. Activate that input's ordinary DOM click handler.
-                stage = 'activating cinema radio handler'
-                radios.nth(1).evaluate("element => element.click()")
-                frame.wait_for_function(checked, timeout=10000)
+                # A small radio may be covered by its label or a sticky header.
+                # Keyboard activation avoids that pointer hit-test dependency.
+                stage = 'keyboard cinema selection'
+                if radios.nth(1).is_visible():
+                    radios.nth(1).press("Space", timeout=6000)
+                else:
+                    label.click(timeout=6000)
+                frame.locator('select[name="cinemas"]').wait_for(state="attached")
         except Exception as error:
-            original = f"{type(error).__name__}: {str(error).splitlines()[0]}"
+            original = f"{type(error).__name__}: {' '.join(str(error).split())[:1600]}"
             try:
                 radio_state = radios.evaluate_all("els=>els.map(e=>({checked:e.checked,html:e.outerHTML,visible:!!(e.offsetWidth||e.offsetHeight)}))")
             except Exception:
@@ -123,7 +128,7 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
             const s=document.querySelector('select[name="date"]');
             return s && [...s.options].some(o=>/^\\d{8}$/.test(o.value))
                 && ![...s.options].some(o=>o.textContent.includes('Loading'));
-        }""")
+        }""", polling=200)
         options = frame.locator('select[name="date"] option').evaluate_all(
             "els=>els.filter(o=>/^\\d{8}$/.test(o.value)).map(o=>({value:o.value, disabled:o.disabled}))")
         published = {datetime.strptime(o["value"], "%Y%m%d").date(): o for o in options}
@@ -148,7 +153,7 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
                         && el.querySelectorAll('div[class*="__Pills-"]').length > 0
                         && [...el.querySelectorAll('div[class*="__Pills-"]')]
                             .every(p => p.textContent.trim()));
-                }""")
+                }""", polling=200)
                 if frame.locator('select[name="date"]').input_value() != day.strftime("%Y%m%d"):
                     raise ValueError("Widget changed the selected date")
                 groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
@@ -172,4 +177,5 @@ def scan_site(browser, site, movie, target):
 def scan_watchlist(browser, site, movies, today=None):
     """Visit each currently published date once and match all requested titles."""
     return _scan_catalog(browser, site, [(movie, True) for movie in movies], today=today)
+
 

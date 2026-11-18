@@ -6,6 +6,33 @@ from widget import IST, matching_title, parse_groups
 
 
 class TitleWatchTests(unittest.TestCase):
+    def test_specific_requested_movies_and_title_aliases(self):
+        for title in ("Dune: Part Three (IMAX 2D) - English", "Dune 3 - Hindi",
+                      "DUNE PART 3 - English", "Dune Part III (2D) - English"):
+            self.assertTrue(matching_title(title, "Dune: Part Three", family=True))
+        self.assertTrue(matching_title("Avengers Doomsday (3D) - English", "Avengers: Doomsday", family=True))
+        for title in ("Dune - English", "Dune: Part Two - English", "Dune Part Three Documentary - English"):
+            self.assertFalse(matching_title(title, "Dune: Part Three", family=True))
+        for title in ("Avengers Endgame - English", "Avengers - English", "Avengers: Secret Wars - English"):
+            self.assertFalse(matching_title(title, "Avengers: Doomsday", family=True))
+
+    def test_narrowing_watch_does_not_resend_old_alerts(self):
+        db = database(":memory:")
+        self.addCleanup(db.close)
+        day, now = date(2026, 12, 17), datetime(2026, 11, 18, tzinfo=IST)
+        title = "Avengers: Doomsday (3D) - English"
+        rows = parse_groups([{"title": title, "times": ["08:00 PM"]}], "Avengers", day, family=True)
+        observe(db, "allu", "Avengers", day, {"listed": True, "rows": rows}, now, notify_date=False)
+        sent = []
+        deliver(db, {scope_key("allu", "Avengers", day)}, sent.append, today=now.date())
+        observe(db, "allu", "Avengers: Doomsday", day, {"listed": True, "rows": rows}, now, notify_date=False)
+        deliver(db, {scope_key("allu", "Avengers: Doomsday", day)}, sent.append, today=now.date())
+        self.assertEqual(len(sent), 1)
+        rows = parse_groups([{"title": title, "times": ["08:00 PM", "11:00 PM"]}], "Avengers: Doomsday", day, family=True)
+        observe(db, "allu", "Avengers: Doomsday", day, {"listed": True, "rows": rows}, now, notify_date=False)
+        self.assertEqual(deliver(db, {scope_key("allu", "Avengers: Doomsday", day)}, sent.append, today=now.date()), 1)
+        self.assertIn("11:00 PM", sent[-1])
+
     def test_franchise_titles_match_without_matching_other_words(self):
         for title, movie in [("Dune: Part Three (IMAX 2D) - English", "Dune"),
                              ("DUNE PART TWO - English", "Dune"),
