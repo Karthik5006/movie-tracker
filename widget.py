@@ -157,17 +157,30 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
             try:
                 frame.locator('select[name="date"]').select_option(option["value"])
                 frame.wait_for_selector(GROUPS, state="visible")
-                frame.wait_for_function("""() => {
-                    const groups = [...document.querySelectorAll('div[class*="__ShowTimeList-"]')];
-                    return groups.length > 0 && groups.every(el =>
-                        el.querySelector('[class*="__VenueTitle-"]')?.textContent?.trim()
-                        && el.querySelectorAll('div[class*="__Pills-"]').length > 0
-                        && [...el.querySelectorAll('div[class*="__Pills-"]')]
-                            .every(p => p.textContent.trim()));
-                }""", polling=200)
+                timed_out = False
+                try:
+                    frame.wait_for_function("""() => {
+                        const groups = [...document.querySelectorAll('div[class*="__ShowTimeList-"]')];
+                        return groups.length > 0 && groups.every(el =>
+                            el.querySelector('[class*="__VenueTitle-"]')?.textContent?.trim()
+                            && el.querySelectorAll('div[class*="__Pills-"]').length > 0
+                            && [...el.querySelectorAll('div[class*="__Pills-"]')]
+                                .every(p => p.textContent.trim()));
+                    }""", polling=200)
+                except PlaywrightTimeoutError:
+                    timed_out = True
                 if frame.locator('select[name="date"]').input_value() != day.strftime("%Y%m%d"):
                     raise ValueError("Widget changed the selected date")
                 groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
+                if timed_out:
+                    # A named, unrelated film can remain on today's page after
+                    # its last showtime disappears. Keep all watched groups and
+                    # unidentified groups subject to full validation.
+                    incomplete = [g for g in groups if not g["title"] or not all(g["times"]) or not g["times"]]
+                    print(f"{site['name']} · {day}: incomplete listings "
+                          f"{[(g['title'], len(g['times'])) for g in incomplete]}", flush=True)
+                    groups = [g for g in groups if g["times"] or not g["title"] or any(
+                        matching_title(g["title"], movie, family) for movie, family in movie_specs)]
                 days[day] = {movie: {"listed": True, "rows": parse_groups(groups, movie, day, family=family)}
                              for movie, family in movie_specs}
             except Exception as error:
