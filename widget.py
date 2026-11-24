@@ -65,11 +65,22 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
     page.set_default_timeout(20000)
     widget_status = []
     script_errors = []
-    page.on('pageerror', lambda error: script_errors.append(str(error)[:300]) if len(script_errors) < 6 else None)
-    page.on("response", lambda response: widget_status.append(response.status)
+    context.on('weberror', lambda error: script_errors.append(str(error)[:300]) if len(script_errors) < 6 else None)
+    context.on("response", lambda response: widget_status.append(response.status)
             if response.url.startswith("https://cinemas.bookmyshow.com/iframe?") else None)
     try:
-        response = page.goto(site["url"], wait_until="domcontentloaded", timeout=45000)
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        # The iframe locator below waits for the booking widget independently.
+        # Other page assets need not finish loading before that wait begins.
+        try:
+            response = page.goto(site["url"], wait_until="commit", timeout=45000)
+        except PlaywrightTimeoutError:
+            print(f"{site['name']}: opening the official site timed out; retrying once", flush=True)
+            page.close()
+            page = context.new_page()
+            page.set_default_timeout(20000)
+            response = page.goto(site["url"], wait_until="commit", timeout=45000)
         if response is None or response.status >= 400:
             raise RuntimeError(f"Official website unavailable (HTTP {response.status if response else 'unknown'})")
         if urlsplit(page.url).hostname != urlsplit(site["url"]).hostname:
