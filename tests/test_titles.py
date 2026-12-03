@@ -1,11 +1,16 @@
 import unittest
 from datetime import date, datetime
 
-from watch import database, observe, deliver, scope_key
+from watch import coverage_result, database, observe, deliver, scope_key
 from widget import IST, matching_title, parse_groups
 
 
 class TitleWatchTests(unittest.TestCase):
+    def test_coverage_exit_status(self):
+        self.assertEqual(coverage_result(["Allu", "Prasads"], []), 0)
+        self.assertEqual(coverage_result(["Allu"], ["Prasads"]), 0)
+        self.assertEqual(coverage_result([], ["Allu", "Prasads"]), 1)
+
     def test_specific_requested_movies_and_title_aliases(self):
         for title in ("Dune: Part Three (IMAX 2D) - English", "Dune 3 - Hindi",
                       "DUNE PART 3 - English", "Dune Part III (2D) - English"):

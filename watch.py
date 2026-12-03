@@ -134,6 +134,17 @@ def health(db, venue, movie, day, failed):
                     f"{movie} watch · {SITES[venue]['name']}\nThree checks could not read the official booking widget. Coverage is unknown; previous history is retained.")
 
 
+def coverage_result(complete, incomplete):
+    if not incomplete:
+        return 0
+    if not complete:
+        print("::error::No cinema provided a complete schedule check.", flush=True)
+        return 1
+    print(f"::warning::Partial coverage. Verified: {', '.join(complete)}. "
+          f"Incomplete: {', '.join(incomplete)}. Retrying next scan.", flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["once", "inspect", "active", "test-alert"])
@@ -153,7 +164,8 @@ def main():
     directory = Path(os.environ.get("STATE_DIR", "data"))
     directory.mkdir(parents=True, exist_ok=True)
     db = database(":memory:" if inspect else directory / "watch.sqlite3")
-    failures = 0
+    incomplete = []
+    complete = []
     verified = set()
     active_keys = set()
     health_scopes = set()
@@ -170,26 +182,30 @@ def main():
                     health_scopes.add(scope_key(venue, health_name, today))
                     try:
                         catalog = scan_watchlist(browser, site, movies)
-                        print(f"{site['name']} · published dates: {', '.join(catalog['dates'])}", flush=True)
-                        for day, observations in catalog["days"].items():
-                            for movie, observation in observations.items():
-                                print(f"{site['name']} · {day}: {len(observation['rows'])} {movie} shows", flush=True)
-                                for row in observation["rows"]:
-                                    print("  "+row["at"]+" · "+row["title"], flush=True)
-                                verified.add(scope_key(venue, movie, day))
-                                active_keys.update(scope_key(venue, movie, day)+"|"+r["title"]+"|"+r["at"] for r in observation["rows"] if datetime.fromisoformat(r["at"]) > datetime.now(IST))
-                                if not inspect:
-                                    observe(db, venue, movie, day, observation, notify_date=False)
-                        for day, error in catalog["errors"].items():
-                            print(f"{site['name']} · {day}: UNKNOWN · {error}", flush=True)
-                        failures += len(catalog["errors"])
-                        if not inspect:
-                            health(db, venue, health_name, today, bool(catalog["errors"]))
                     except Exception as error:
-                        failures += 1
+                        incomplete.append(site["name"])
                         print(f"{site['name']}: UNKNOWN · {type(error).__name__}: {str(error).splitlines()[0]}", flush=True)
                         if not inspect:
                             health(db, venue, health_name, today, True)
+                        continue
+                    print(f"{site['name']} · published dates: {', '.join(catalog['dates'])}", flush=True)
+                    for day, observations in catalog["days"].items():
+                        for movie, observation in observations.items():
+                            print(f"{site['name']} · {day}: {len(observation['rows'])} {movie} shows", flush=True)
+                            for row in observation["rows"]:
+                                print("  "+row["at"]+" · "+row["title"], flush=True)
+                            verified.add(scope_key(venue, movie, day))
+                            active_keys.update(scope_key(venue, movie, day)+"|"+r["title"]+"|"+r["at"] for r in observation["rows"] if datetime.fromisoformat(r["at"]) > datetime.now(IST))
+                            if not inspect:
+                                observe(db, venue, movie, day, observation, notify_date=False)
+                    for day, error in catalog["errors"].items():
+                        print(f"{site['name']} · {day}: UNKNOWN · {error}", flush=True)
+                    if catalog["errors"]:
+                        incomplete.append(site["name"])
+                    else:
+                        complete.append(site["name"])
+                    if not inspect:
+                        health(db, venue, health_name, today, bool(catalog["errors"]))
                 if not inspect:
                     # Do not send stale movie events from a currently failed site.
                     # Coverage warnings may still be delivered for those failed scopes.
@@ -204,7 +220,7 @@ def main():
                 browser.close()
     finally:
         db.close()
-    return 1 if failures else 0
+    return coverage_result(complete, incomplete)
 
 
 if __name__ == "__main__":

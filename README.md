@@ -34,7 +34,7 @@ Without credentials locally, use `python watch.py inspect` for a read-only live 
 
 The browser opens https://www.allucinemas.com/ and https://prasadz.com/, chooses Cinemas, and reads their embedded BookMyShow widgets. It does not use District or the main BookMyShow listing pages. There is no proxy, relay, CAPTCHA solver, seat selection or checkout.
 
-Each cinema/date is read once per scan for all watchlist titles. A bad date read is UNKNOWN and does not erase the previous observations; the other dates and cinema can still produce alerts. A showtime listing does not confirm seat availability. Future shows only are eligible for notification.
+Each cinema/date is read once per scan for all watchlist titles. A bad date read is UNKNOWN and does not erase the previous observations; the other dates and cinema can still produce alerts. A run with at least one complete cinema check finishes with a partial-coverage warning if another cinema fails. If no cinema completes, the run fails. A showtime listing does not confirm seat availability. Future shows only are eligible for notification.
 
 A SQLite database on the separate cinema-date-state branch retains sent events and queued delivery retries. It contains public show listings and monitor state, not Telegram tokens, chat IDs or browser cookies. State restore errors stop the scan rather than reset history. One workflow writer prevents concurrent state changes.
 
@@ -49,7 +49,7 @@ A scheduled run that never starts cannot fail a test. Optional independent Healt
 3. Add its UUID-based `https://hc-ping.com/<uuid>` URL as the Actions secret WATCH_HEARTBEAT_URL. Keep the real URL private.
 4. Run Movie title alerts and confirm the final step reports an accepted success signal and the external check is Up.
 
-This integration is inactive until the secret and external email check are configured. About 60 minutes without a successful check produces an overdue alert. A completed failed scan sends a failure signal. Success requires verified scanning, Telegram settings present, and durable history saved. An empty watchlist is an intentional pause: successful lightweight runs still report success. Pause the external check if you disable the workflow entirely.
+This integration is inactive until the secret and external email check are configured. About 60 minutes without a successful check produces an overdue alert. A completed failed scan sends a failure signal. Success requires at least one complete cinema scan, Telegram settings present, and durable history saved. An empty watchlist is an intentional pause: successful lightweight runs still report success. Pause the external check if you disable the workflow entirely.
 
 The external monitor receives only an empty health signal, not movie listings, tokens or logs. An outage email tells you to investigate and manually run the workflow; it does not restart GitHub. External email monitoring cannot guarantee delivery or repair scheduler delays.
 
