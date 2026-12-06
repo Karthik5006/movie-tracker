@@ -14,7 +14,7 @@ SITES = {
     "allu": {"name": "Allu Cinemas, Kokapet", "url": "https://www.allucinemas.com/",
              "domain": "www.allucinemas.com", "venue": "ALUC"},
     "prasads": {"name": "Prasads Multiplex, Hyderabad", "url": "https://prasadz.com/",
-                "domain": "www.prasadz.com", "venue": "PRHN"},
+                "domain": "www.prasadz.com", "venue": "PRHN", "ignore_https_errors": True},
 }
 GROUPS = 'div[class*="__ShowTimeList-"]'
 EXTRACT = """els => els.map(el => ({
@@ -60,7 +60,7 @@ def parse_groups(groups, movie, target, family=False):
 
 def _scan_catalog(browser, site, movie_specs, target=None, today=None):
     """No direct booking pages, seat layouts, login, checkout or alternate feeds."""
-    context = browser.new_context(locale="en-IN", timezone_id="Asia/Kolkata")
+    context = browser.new_context(locale="en-IN", timezone_id="Asia/Kolkata", ignore_https_errors=site.get("ignore_https_errors", False))
     page = context.new_page()
     page.set_default_timeout(20000)
     widget_status = []
@@ -171,7 +171,9 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
                     timed_out = True
                 if frame.locator('select[name="date"]').input_value() != day.strftime("%Y%m%d"):
                     raise ValueError("Widget changed the selected date")
-                groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
+                raw_groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
+                groups = raw_groups
+                all_unrelated_finished = False
                 if timed_out:
                     # A named, unrelated film can remain on today's page after
                     # its last showtime disappears. Keep all watched groups and
@@ -181,8 +183,12 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
                           f"{[(g['title'], len(g['times'])) for g in incomplete]}", flush=True)
                     groups = [g for g in groups if g["times"] or not g["title"] or any(
                         matching_title(g["title"], movie, family) for movie, family in movie_specs)]
-                days[day] = {movie: {"listed": True, "rows": parse_groups(groups, movie, day, family=family)}
-                             for movie, family in movie_specs}
+                    all_unrelated_finished = bool(raw_groups) and not groups and day == today
+                if all_unrelated_finished:
+                    days[day] = {movie: {"listed": True, "rows": []} for movie, _ in movie_specs}
+                else:
+                    days[day] = {movie: {"listed": True, "rows": parse_groups(groups, movie, day, family=family)}
+                                 for movie, family in movie_specs}
             except Exception as error:
                 errors[day] = f"{type(error).__name__}: {str(error).splitlines()[0]}"
         return {"days": days, "errors": errors, "dates": sorted(d.isoformat() for d in published)}
