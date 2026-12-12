@@ -1,4 +1,4 @@
-"""Read the booking widgets embedded on the two official cinema websites."""
+"""Read public BookMyShow booking widgets, directly or in an embedded frame."""
 import re
 import json
 from datetime import date, datetime
@@ -58,9 +58,23 @@ def parse_groups(groups, movie, target, family=False):
     return sorted({(r["title"], r["at"]): r for r in rows}.values(), key=lambda r: r["at"])
 
 
-def _scan_catalog(browser, site, movie_specs, target=None, today=None):
+def widget_url(site):
+    return "https://cinemas.bookmyshow.com/iframe?domain=" + site["domain"]
+
+
+def _scan_catalog(browser, site, movie_specs, target=None, today=None, standalone=False):
     """No direct booking pages, seat layouts, login, checkout or alternate feeds."""
-    context = browser.new_context(locale="en-IN", timezone_id="Asia/Kolkata", ignore_https_errors=site.get("ignore_https_errors", False))
+    url = widget_url(site) if standalone else site["url"]
+    context = browser.new_context(locale="en-IN", timezone_id="Asia/Kolkata",
+                                  ignore_https_errors=not standalone and site.get("ignore_https_errors", False))
+    if standalone:
+        # Keep top-level navigation on the public widget. No cinema homepages.
+        def route_widget(route):
+            request = route.request
+            if request.is_navigation_request() and request.url != url:
+                return route.abort()
+            return route.continue_()
+        context.route("**/*", route_widget)
     page = context.new_page()
     page.set_default_timeout(20000)
     widget_status = []
@@ -74,26 +88,31 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
         # The iframe locator below waits for the booking widget independently.
         # Other page assets need not finish loading before that wait begins.
         try:
-            response = page.goto(site["url"], wait_until="commit", timeout=45000)
+            response = page.goto(url, wait_until="commit", timeout=45000)
         except PlaywrightTimeoutError:
             print(f"{site['name']}: opening the official site timed out; retrying once", flush=True)
             page.close()
             page = context.new_page()
             page.set_default_timeout(20000)
-            response = page.goto(site["url"], wait_until="commit", timeout=45000)
+            response = page.goto(url, wait_until="commit", timeout=45000)
         if response is None or response.status >= 400:
             raise RuntimeError(f"Official website unavailable (HTTP {response.status if response else 'unknown'})")
-        if urlsplit(page.url).hostname != urlsplit(site["url"]).hostname:
+        if urlsplit(page.url).hostname != urlsplit(url).hostname:
             raise ValueError("Official website redirected to a different host")
-        frame_element = page.locator('iframe[src*="cinemas.bookmyshow.com/iframe"]')
-        frame_element.wait_for(state="attached")
-        if frame_element.count() != 1:
-            raise ValueError("Expected one official booking widget")
-        src = frame_element.get_attribute("src").strip()
+        frame_element = None
+        if standalone:
+            src = page.url
+            frame = page.main_frame
+        else:
+            frame_element = page.locator('iframe[src*="cinemas.bookmyshow.com/iframe"]')
+            frame_element.wait_for(state="attached")
+            if frame_element.count() != 1:
+                raise ValueError("Expected one official booking widget")
+            src = frame_element.get_attribute("src").strip()
+            frame = frame_element.element_handle().content_frame()
         parsed = urlsplit(src)
         if (parsed.scheme, parsed.netloc, parsed.path) != ("https", "cinemas.bookmyshow.com", "/iframe") or parse_qs(parsed.query).get("domain") != [site["domain"]]:
             raise ValueError("Booking widget identity changed")
-        frame = frame_element.element_handle().content_frame()
         if frame is None:
             raise RuntimeError("Booking widget did not load")
         radios = frame.locator('input[name="flow-type"]')
@@ -102,7 +121,8 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None):
             # The widget can start below the fold. RAF-based polling may stop
             # in an offscreen iframe, even though its DOM has already loaded.
             # Cinema mode does not depend on the Movies dropdown being populated.
-            frame_element.scroll_into_view_if_needed()
+            if frame_element is not None:
+                frame_element.scroll_into_view_if_needed()
             label = frame.get_by_text("Cinemas", exact=True)
             try:
                 label.click(timeout=6000)
@@ -209,3 +229,21 @@ def scan_watchlist(browser, site, movies, today=None):
     return _scan_catalog(browser, site, [(movie, True) for movie in movies], today=today)
 
 
+def scan_direct_widgets(browser, movies, today=None):
+    """Produce publisher-compatible rows from the BookMyShow-hosted schedule."""
+    rows, errors = [], []
+    for venue, site in SITES.items():
+        try:
+            catalog = _scan_catalog(browser, site, [(movie, False) for movie in movies],
+                                    today=today, standalone=True)
+        except Exception as exc:
+            errors.append(f"{venue} {type(exc).__name__} {str(exc).splitlines()[0][:200]}")
+            continue
+        if not catalog["days"] and not catalog["errors"]:
+            errors.append(f"{venue} has no verifiable enabled dates")
+        errors.extend(f"{venue} {day} {error}" for day, error in catalog["errors"].items())
+        for day, observations in catalog["days"].items():
+            for movie, result in observations.items():
+                rows.extend(dict(venue=venue, movie=movie, at=row["at"], url=widget_url(site))
+                            for row in result["rows"])
+    return rows, errors

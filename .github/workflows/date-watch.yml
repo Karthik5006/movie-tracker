@@ -35,13 +35,13 @@ jobs:
           RUN_BROWSER_TESTS: 'true'
         run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
 
-      - name: Inspect live BookMyShow and District listings without sending alerts
+      - name: Check BookMyShow-hosted widgets without opening cinema sites or posting alerts
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         timeout-minutes: 7
         shell: bash
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --require-matches | tee "$RUNNER_TEMP/direct.log"
+          python -u watch.py inspect --bookmyshow-widgets --require-matches | tee "$RUNNER_TEMP/direct.log"
       - name: Show live test results
         if: always() && github.ref == 'refs/heads/test/direct-movie-listings'
         run: |

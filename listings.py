@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from widget import IST, TITLE_ALIASES, normalized_title
+from widget import IST, SITES, TITLE_ALIASES, normalized_title, widget_url
 
 CINEMAS = {"allu": "Allu Cinemas, Kokapet", "prasads": "Prasads Multiplex, Hyderabad"}
 INDEXES = {
@@ -20,6 +20,8 @@ CLOCK = re.compile(r"\b(\d{1,2}):([0-5]\d)\s*([AP]M)\b", re.I)
 def portal_for(url):
     if len(url) > 2048 or re.search(r'[\s<>\\\x00-\x1f]', url):
         return None
+    if url in {widget_url(site) for site in SITES.values()}:
+        return "BookMyShow"
     parsed = urlsplit(url)
     if parsed.scheme == "https":
         return HOSTS.get(parsed.netloc.lower())

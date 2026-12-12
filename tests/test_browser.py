@@ -153,3 +153,40 @@ class BrowserTests(unittest.TestCase):
                     self.assertEqual(len(result["days"][date(2026, 12, 18)]["Avengers"]["rows"]), 1)
                     self.assertIn(date(2026, 12, 19), result["errors"])
 
+
+    def test_standalone_widgets_only_visit_bookmyshow(self):
+        from playwright.sync_api import sync_playwright
+        from widget import scan_direct_widgets, widget_url
+        from github_alerts import group_shows
+        from datetime import datetime
+        from widget import IST
+        urls = {widget_url(site): site["venue"] for site in SITES.values()}
+        visited = []
+
+        def respond(route):
+            url = route.request.url
+            visited.append(url)
+            if url not in urls:
+                return route.abort()
+            route.fulfill(content_type="text/html", body=f"""
+              <label>Cinemas</label>
+              <select name="cinemas"><option value="{urls[url]}">Cinema</option></select>
+              <select name="date"><option value="20261217">17 Dec</option></select>
+              <div class="styles__ShowTimeList-test">
+                <div class="styles__VenueTitle-test">Avengers: Doomsday - English</div>
+                <div class="styles__Pills-test">08:00 PM</div>
+              </div>""")
+
+        with sync_playwright() as p, p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH")) as browser:
+            class FixtureBrowser:
+                def new_context(inner, **kwargs):
+                    self.assertFalse(kwargs['ignore_https_errors'])
+                    context = browser.new_context(**kwargs)
+                    context.on("page", lambda page: page.route("**/*", respond))
+                    return context
+
+            rows, errors = scan_direct_widgets(FixtureBrowser(), ["Avengers: Doomsday"], date(2026, 12, 16))
+        self.assertEqual(errors, [])
+        self.assertEqual(visited, list(urls))
+        self.assertEqual({row["venue"] for row in rows}, {"allu", "prasads"})
+        self.assertEqual(len(group_shows(rows, datetime(2026, 12, 16, tzinfo=IST))), 2)

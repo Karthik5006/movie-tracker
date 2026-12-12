@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from listings import INDEXES, scan_source
-from widget import IST, SITES, TITLE_ALIASES, normalized_title
+from widget import IST, SITES, TITLE_ALIASES, normalized_title, scan_direct_widgets
 
 
 def config():
@@ -125,12 +125,15 @@ def coverage_result(complete, incomplete):
     return 0
 
 
-def scan(browser, movies, pages, require_matches=False):
+def scan(browser, movies, pages, require_matches=False, widgets_only=False):
     shows, complete, incomplete = [], [], []
-    for source in INDEXES:
+    for source in (["BookMyShow widgets"] if widgets_only else INDEXES):
         found = []
         try:
-            found, errors = scan_source(browser, source, movies, pages.get(source, {}))
+            if widgets_only:
+                found, errors = scan_direct_widgets(browser, movies)
+            else:
+                found, errors = scan_source(browser, source, movies, pages.get(source, {}))
             shows.extend(found)
         except Exception as exc:
             errors = [f"{type(exc).__name__} {str(exc).splitlines()[0]}"]
@@ -139,6 +142,11 @@ def scan(browser, movies, pages, require_matches=False):
                       for movie in movies}
             if not errors and not all(counts.values()):
                 errors.append("Live test could not confirm both movies at the target cinemas")
+            if widgets_only:
+                for venue in SITES:
+                    slots = {(r["movie"], r["at"]) for r in found if r["venue"] == venue}
+                    summary = ", ".join(f"{movie} {sum(m == movie for m, _ in slots)}" for movie in movies)
+                    print(f"::notice::{source} · {venue} · {summary}", flush=True)
             level = "error" if errors else "notice"
             summary = ", ".join(f"{movie} {count}" for movie, count in counts.items())
             detail = f" · {errors[0]}" if errors else ""
@@ -156,6 +164,8 @@ def main():
     parser.add_argument("--output", type=Path, help="Write listing JSON for the GitHub publisher")
     parser.add_argument("--require-matches", action="store_true",
                         help="Live test only. Require verified slots for each movie on each provider")
+    parser.add_argument("--bookmyshow-widgets", action="store_true",
+                        help="Only read public booking widgets hosted by BookMyShow")
     args = parser.parse_args()
     movies = config()
     if args.command == "active":
@@ -168,7 +178,7 @@ def main():
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         with p.chromium.launch(headless=True, executable_path=os.environ.get("CHROMIUM_PATH")) as browser:
-            shows, status = scan(browser, movies, pages, args.require_matches)
+            shows, status = scan(browser, movies, pages, args.require_matches, args.bookmyshow_widgets)
     for row in shows:
         print(f"{row['movie']} · {row['venue']} · {row['at']} · {row['url']}")
     if args.output:
