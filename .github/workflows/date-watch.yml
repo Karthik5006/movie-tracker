@@ -5,21 +5,17 @@ on:
     - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
-      test_alert:
-        description: Send a clearly labelled Telegram delivery test
+      notify:
+        description: Post new shows to the GitHub issue (respects the 30-minute cooldown)
         type: boolean
         default: false
   push:
-    branches: [main]
-    paths: ['*.py', 'config.json', 'requirements.txt', '.github/workflows/date-watch.yml', 'tests/**']
+    branches: [main, test/direct-movie-listings]
+    paths: ['*.py', 'schedule.js', 'config.json', 'requirements.txt', '.github/workflows/date-watch.yml', 'tests/**']
   pull_request:
 
 permissions:
   contents: read
-
-concurrency:
-  group: cinema-date-watch-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   tests:
@@ -32,18 +28,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -v
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Test with local pages in the runner's Chrome
+        env:
+          RUN_BROWSER_TESTS: 'true'
+        run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
+
+      - name: Inspect live BookMyShow and District listings without sending alerts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          python -u watch.py inspect --require-matches | tee "$RUNNER_TEMP/direct.log"
+      - name: Show live test results
+        if: always() && github.ref == 'refs/heads/test/direct-movie-listings'
+        run: |
+          if [[ -f "$RUNNER_TEMP/direct.log" ]]; then
+            sed 's/^/    /' "$RUNNER_TEMP/direct.log" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   scan:
-    needs: tests
-    if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (needs.tests.result == 'success' || needs.tests.result == 'skipped')"
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    concurrency:
+      group: movie-show-alerts
+      cancel-in-progress: false
+    timeout-minutes: 8
     permissions:
-      contents: write
-    env:
-      STATE_DIR: ${{ github.workspace }}/data
-      PYTHONUNBUFFERED: '1'
-      BROWSER_HEADLESS: 'false'
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,95 +67,32 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Check movie watchlist
+      - name: Check watchlist
         id: target
         run: echo "active=$(python watch.py active)" >> "$GITHUB_OUTPUT"
-      - name: Check Telegram configuration
+      - name: Install Playwright
         if: steps.target.outputs.active == 'true'
-        id: telegram
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        shell: bash
-        run: |
-          if [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_CHAT_ID" ]]; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'ready=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to this repository. Running inspection only.'
-          fi
-      - name: Install ordinary Chromium browser
+        run: python -m pip install -r requirements.txt
+      - name: Read BookMyShow and District
         if: steps.target.outputs.active == 'true'
-        run: |
-          python -m pip install -r requirements.txt
-          python -m playwright install --with-deps chromium
-          sudo apt-get install -y xvfb xauth
-      - name: Test widget reading in Chromium using local fixtures
-        if: github.event_name == 'push' && steps.target.outputs.active == 'true'
-        env:
-          RUN_BROWSER_TESTS: 'true'
-        run: python -m unittest discover -s tests -v
-      - name: Restore this project's history
-        id: restore
-        if: steps.target.outputs.active == 'true' && steps.telegram.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python state_sync.py restore
-      - name: Optional Telegram delivery test
-        if: steps.target.outputs.active == 'true' && steps.telegram.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' && inputs.test_alert
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python watch.py test-alert
-      - name: Read the official cinema website widgets
         id: scan
-        if: steps.target.outputs.active == 'true'
-        env:
-          READY: ${{ steps.telegram.outputs.ready }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         shell: bash
         run: |
-          mode=inspect
-          if [[ "$READY" == true ]]; then mode=once; fi
-          set -o pipefail
-          xvfb-run -a python watch.py "$mode" 2>&1 | tee "$RUNNER_TEMP/date-watch.log"
-      - name: Save history even after a partial site failure
-        id: save
-        if: always() && steps.restore.outcome == 'success'
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          python -u watch.py inspect --output "$RUNNER_TEMP/shows.json" | tee "$RUNNER_TEMP/scan.log"
+      - name: Publish one digest of newly verified shows
+        # Even a partial scan can verify individual listings.
+        if: >-
+          !cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure') &&
+          (github.event_name == 'schedule' || inputs.notify)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python state_sync.py save
-      - name: Watch status
-        if: always()
-        env:
-          ACTIVE: ${{ steps.target.outputs.active }}
-          READY: ${{ steps.telegram.outputs.ready }}
+        run: python github_alerts.py "$RUNNER_TEMP/shows.json" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-        run: |
-          {
-            echo '### Movie title alerts'
-            if [[ "$ACTIVE" == false ]]; then
-              echo 'The movie watchlist is empty. Edit config.json to resume alerts.'
-            elif [[ "$ACTIVE" != true ]]; then
-              echo 'Configuration/setup failed; inspect the failed step.'
-            else
-              if [[ "$READY" != true ]]; then echo 'Inspection only. Add this repository’s Telegram secrets to enable alerts.'; fi
-              echo '```text'
-              if [[ -f "$RUNNER_TEMP/date-watch.log" ]]; then cat "$RUNNER_TEMP/date-watch.log"; else echo 'Scan did not start; inspect setup/history errors.'; fi
-              echo '```'
-              echo 'UNKNOWN means the widget could not be verified, not that the movie is absent. Show listings do not confirm seat availability.'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      # The external monitor can send email even when GitHub never starts a run.
-      - name: Report workflow health to the independent monitor
+      - name: Show scan coverage
         if: always()
-        env:
-          WATCH_HEARTBEAT_URL: ${{ secrets.WATCH_HEARTBEAT_URL }}
-          WATCH_JOB_STATUS: ${{ job.status }}
-          WATCH_ACTIVE: ${{ steps.target.outputs.active }}
-          WATCH_READY: ${{ steps.telegram.outputs.ready }}
-          WATCH_SCAN: ${{ steps.scan.outcome }}
-          WATCH_SAVED: ${{ steps.save.outcome }}
-        run: python3 heartbeat.py
+        run: |
+          if [[ -f "$RUNNER_TEMP/scan.log" ]]; then
+            echo '### BookMyShow and District' >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/    /' "$RUNNER_TEMP/scan.log" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -1,16 +1,14 @@
-"""Movie-title watch across all published dates, with a durable alert queue."""
+"""Check public movie listings. Only the separate publisher can post an alert."""
 import argparse
 import json
 import os
-import re
 import sqlite3
 import sys
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
-from widget import IST, SITES, TITLE_ALIASES, normalized_title, scan_watchlist
+from listings import INDEXES, scan_source
+from widget import IST, SITES, TITLE_ALIASES, normalized_title
 
 
 def config():
@@ -23,6 +21,8 @@ def config():
     return list({movie.strip().casefold(): movie.strip() for movie in movies}.values())
 
 
+# Compatibility helpers for reading and testing the previous SQLite watch history.
+# Scheduled scans now use the GitHub issue as their sole delivery log.
 def database(path):
     db = sqlite3.connect(path)
     db.executescript("""
@@ -88,27 +88,7 @@ def observe(db, venue, movie, day, observation, now=None, notify_date=True):
             enqueue(db, scope, day, key, text)
 
 
-def send(message):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not re.fullmatch(r"\d+:[\w-]+", token) or not chat:
-        raise ValueError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Actions secrets")
-    request = Request("https://api.telegram.org/bot"+token+"/sendMessage",
-                      data=json.dumps({"chat_id": chat, "text": message,
-                                       "link_preview_options": {"is_disabled": True}}).encode(),
-                      headers={"Content-Type": "application/json"})
-    try:
-        with urlopen(request, timeout=25) as response:
-            answer = json.load(response)
-    except HTTPError as error:
-        raise RuntimeError(f"Telegram returned HTTP {error.code}") from None
-    except (URLError, TimeoutError):
-        raise RuntimeError("Telegram connection failed") from None
-    if not answer.get("ok"):
-        raise RuntimeError("Telegram did not accept the alert")
-
-
-def deliver(db, scopes, notify=send, today=None, active_keys=None):
+def deliver(db, scopes, notify, today=None, active_keys=None):
     today = today or datetime.now(IST).date()
     delivered = 0
     for key, scope, day, message in db.execute("SELECT key,scope,day,message FROM queue WHERE sent=0 ORDER BY rowid").fetchall():
@@ -138,96 +118,63 @@ def coverage_result(complete, incomplete):
     if not incomplete:
         return 0
     if not complete:
-        print("::error::No cinema provided a complete schedule check.", flush=True)
+        print("::error::No provider completed a listing check.", flush=True)
         return 1
     print(f"::warning::Partial coverage. Verified: {', '.join(complete)}. "
           f"Incomplete: {', '.join(incomplete)}. Retrying next scan.", flush=True)
     return 0
 
 
+def scan(browser, movies, pages, require_matches=False):
+    shows, complete, incomplete = [], [], []
+    for source in INDEXES:
+        found = []
+        try:
+            found, errors = scan_source(browser, source, movies, pages.get(source, {}))
+            shows.extend(found)
+        except Exception as exc:
+            errors = [f"{type(exc).__name__} {str(exc).splitlines()[0]}"]
+        if require_matches:
+            counts = {movie: len({(r["venue"], r["at"]) for r in found if r["movie"] == movie})
+                      for movie in movies}
+            if not errors and not all(counts.values()):
+                errors.append("Live test could not confirm both movies at the target cinemas")
+            level = "error" if errors else "notice"
+            summary = ", ".join(f"{movie} {count}" for movie, count in counts.items())
+            detail = f" · {errors[0]}" if errors else ""
+            print(f"::{level}::{source} · unique slots · {summary}{detail}", flush=True)
+        for error in errors:
+            print(f"{source} · UNKNOWN · {error}", flush=True)
+        (incomplete if errors else complete).append(source)
+    status = coverage_result(complete, incomplete)
+    return shows, 1 if require_matches and incomplete else status
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["once", "inspect", "active", "test-alert"])
+    parser.add_argument("command", choices=["inspect", "active"])
+    parser.add_argument("--output", type=Path, help="Write listing JSON for the GitHub publisher")
+    parser.add_argument("--require-matches", action="store_true",
+                        help="Live test only. Require verified slots for each movie on each provider")
     args = parser.parse_args()
     movies = config()
-    today = datetime.now(IST).date()
     if args.command == "active":
         print("true" if movies else "false")
         return 0
-    if args.command == "test-alert":
-        send(f"Cinema title watch · delivery test\nWatching {', '.join(movies)} at Allu and Prasads across all published dates. This confirms Telegram delivery only.")
-        return 0
     if not movies:
-        print("Movie watchlist is empty; no site requests or alerts sent.")
+        print("Movie watchlist paused.")
         return 0
-    inspect = args.command == "inspect"
-    directory = Path(os.environ.get("STATE_DIR", "data"))
-    directory.mkdir(parents=True, exist_ok=True)
-    db = database(":memory:" if inspect else directory / "watch.sqlite3")
-    incomplete = []
-    complete = []
-    verified = set()
-    active_keys = set()
-    health_scopes = set()
+    pages = json.loads(Path(__file__).with_name("config.json").read_text()).get("movie_pages", {})
     from playwright.sync_api import sync_playwright
-    try:
-        with sync_playwright() as p:
-            options = {"headless": os.environ.get("BROWSER_HEADLESS", "true").lower() != "false"}
-            if os.environ.get("CHROMIUM_PATH"):
-                options["executable_path"] = os.environ["CHROMIUM_PATH"]
-            browser = p.chromium.launch(**options)
-            try:
-                for venue, site in SITES.items():
-                    health_name = ", ".join(movies)
-                    health_scopes.add(scope_key(venue, health_name, today))
-                    try:
-                        catalog = scan_watchlist(browser, site, movies)
-                    except Exception as error:
-                        incomplete.append(site["name"])
-                        print(f"{site['name']}: UNKNOWN · {type(error).__name__}: {str(error).splitlines()[0]}", flush=True)
-                        if not inspect:
-                            health(db, venue, health_name, today, True)
-                        continue
-                    print(f"{site['name']} · published dates: {', '.join(catalog['dates'])}", flush=True)
-                    for day, observations in catalog["days"].items():
-                        for movie, observation in observations.items():
-                            print(f"{site['name']} · {day}: {len(observation['rows'])} {movie} shows", flush=True)
-                            for row in observation["rows"]:
-                                print("  "+row["at"]+" · "+row["title"], flush=True)
-                            verified.add(scope_key(venue, movie, day))
-                            active_keys.update(scope_key(venue, movie, day)+"|"+r["title"]+"|"+r["at"] for r in observation["rows"] if datetime.fromisoformat(r["at"]) > datetime.now(IST))
-                            if not inspect:
-                                observe(db, venue, movie, day, observation, notify_date=False)
-                    for day, error in catalog["errors"].items():
-                        print(f"{site['name']} · {day}: UNKNOWN · {error}", flush=True)
-                    if catalog["errors"]:
-                        incomplete.append(site["name"])
-                    else:
-                        complete.append(site["name"])
-                    if not inspect:
-                        health(db, venue, health_name, today, bool(catalog["errors"]))
-                if not inspect:
-                    # Do not send stale movie events from a currently failed site.
-                    # Coverage warnings may still be delivered for those failed scopes.
-                    for key, scope, message in db.execute("SELECT key,scope,message FROM queue WHERE sent=0").fetchall():
-                        if "|health|" in key and scope in health_scopes:
-                            send(message)
-                            with db:
-                                db.execute("UPDATE queue SET sent=1 WHERE key=?", (key,))
-                    delivered = deliver(db, verified, active_keys=active_keys)
-                    print(f"Telegram accepted {delivered} new-show alerts; previously sent shows are not repeated.", flush=True)
-            finally:
-                browser.close()
-    finally:
-        db.close()
-    return coverage_result(complete, incomplete)
+    with sync_playwright() as p:
+        with p.chromium.launch(headless=True, executable_path=os.environ.get("CHROMIUM_PATH")) as browser:
+            shows, status = scan(browser, movies, pages, args.require_matches)
+    for row in shows:
+        print(f"{row['movie']} · {row['venue']} · {row['at']} · {row['url']}")
+    if args.output:
+        args.output.write_text(json.dumps(shows))
+    return status
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Exception as error:
-        print(f"Stopped: {type(error).__name__}: {str(error).splitlines()[0]}", file=sys.stderr)
-        sys.exit(1)
-
-
+    sys.exit(main())

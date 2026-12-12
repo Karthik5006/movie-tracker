@@ -1,69 +1,39 @@
-# Movie Title Alerts
+# Hyderabad movie alerts
 
-Telegram alerts for **Dune: Part Three (Dune 3)** and **Avengers: Doomsday** at **Allu Cinemas, Kokapet** and **Prasads Multiplex, Hyderabad**.
+This GitHub Actions workflow checks **BookMyShow** and **District** directly for new showtimes of **Dune: Part Three** and **Avengers: Doomsday** at **Allu Cinemas, Kokapet** and **Prasads Multiplex, Hyderabad**. It uses public listings. It never opens a cinema homepage, selects seats or checks out.
 
-## What is tracked
+## Get notifications
 
-The tracker reads every enabled, current or future date published in the booking widgets on the cinemas' official websites. There is no configured date limit and no November/December cutoff. It checks all languages and formats.
+1. Enable **Issues** and **Actions** in this repository. Put the workflow on the default branch `main`. The built-in `GITHUB_TOKEN` needs `issues: write`. No personal token, Telegram, paid API, external monitor or database service is needed.
+2. On the repository page choose **Watch → Custom → Issues** or **All Activity** before the first scan. Choose your GitHub notification channels in [notification settings](https://github.com/settings/notifications). Issue contents are public in a public repository.
+3. To check live coverage, open **Actions → Movie title alerts → Run workflow** on `main`. Leave **Post new shows** unchecked for inspection. Check the run summary for both providers. A manual run with posting enabled uses the same delivery history and cooldown as scheduled scans.
+4. When a matching future show first appears, GitHub Actions opens **New shows at Allu Cinemas and Prasads**. Subscribe to that issue to follow later comments. You can then stop watching other issues if desired. Keep the issue and its comments intact. Deleting them or editing out their hidden show identifiers can cause repeats.
 
-Matching ignores case, punctuation, and language/format suffixes. Dune 3 also accepts `Dune: Part Three`, `Dune Part 3` and `Dune Part III`. Avengers: Doomsday accepts the title with or without its colon. Dune Part Two, Avengers Endgame, Secret Wars, and other movies are excluded. All languages and formats of the two requested films are included.
+The first digest includes all matching future showtimes already listed. Later digests include only new combinations of movie, cinema, date and start time in IST. Two platforms, languages or formats reporting the same slot count once. If both platforms list it in that scan, the entry links to both. A listing does not guarantee available seats.
 
-A new matching date/time/title at either cinema sends a Telegram alert with the listing and official cinema link. Matching future shows already listed on the first scan also alert. Each successful alert is remembered, so unchanged shows are not repeatedly sent. Dates containing no matching movie remain silent. A failure after Telegram accepts a message but before history is saved can still cause a repeat.
+## Timing and reliability
 
-The earlier Ramayana test is finished. Its stored delivery history is retained, but it is no longer monitored. Telegram commands such as /track are not implemented; edit config.json to change the watchlist.
+- GitHub requests scans at minutes 17 and 47 of each hour. A single job uses the standard Linux runner's installed Chrome. Standard hosted runners are free for public repositories. Private repositories have a minutes allowance.
+- One scan can post at most one digest. The publisher reads the bot's issue and comment history and waits at least 30 minutes between posts. If a run arrives early, new shows remain eligible on the next scan if they are still listed and in the future. Unchanged scans are silent.
+- A failed history read stops delivery. A failed or interrupted post is reconciled against GitHub on the next run. Concurrent scan jobs are serialized. The historical `cinema-date-state` branch is left untouched. Old Telegram deliveries do not count as GitHub notifications.
+- GitHub may delay or drop scheduled runs, and can disable schedules after 60 days of inactivity in a public repository. A show that disappears between successful scans can be missed. Check **Actions** for the latest run and enable failed workflow notifications in GitHub if desired.
+- Timeouts and temporary server errors get one limited navigation retry. A blocked page, unverifiable date or unreadable booking page is reported as **UNKNOWN**. Verified rows can still be published from a partial scan. If neither provider completes, the job fails. A missing link on a city index only means that the title was not found on the cards loaded that run. Sites can change their markup, restrict automated access or show a subset of their inventory.
 
-## Configuration
+## Sources and configuration
 
-```json
-{
-  "movies": ["Dune: Part Three", "Avengers: Doomsday"]
-}
-```
+The tracker looks for matching movie links on [BookMyShow Hyderabad](https://in.bookmyshow.com/explore/movies-hyderabad) and [District Hyderabad](https://www.district.in/movies/hyderabad). It follows the public booking controls and reads identifiable dates and showtimes. It does not bypass login, rate limits or challenges. Check each provider's terms before running automated checks.
 
-Use an empty movies list to pause the movie scans. The list supports up to 20 entries. MOVIE_TITLE can override it with one title for a local run.
+Edit `config.json` to change titles. An empty `movies` list pauses scans. You can supply known direct Hyderabad movie pages when a city index omits a title. The optional `movie_pages` object maps `BookMyShow` or `District` to a dictionary of exact configured title → public HTTPS movie URL. Use listing links without session or checkout information. Unspecified movies still use discovery.
 
-## GitHub Actions and Telegram
+## Local checks
 
-The **Movie title alerts** workflow requests checks every 30 minutes. GitHub may delay or omit scheduled runs; this repository has already experienced multi-hour gaps. The schedule is not a guaranteed 30-minute timer.
-
-Keep TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in this repository's **Settings → Secrets and variables → Actions → Repository secrets**. Missing secrets cause read-only inspection, with no alert history written. For a delivery test, run the separate **Telegram notification test** workflow, or run Movie title alerts manually with its delivery-test option enabled.
-
-Without credentials locally, use `python watch.py inspect` for a read-only live check.
-
-## Coverage and persistence
-
-The browser opens https://www.allucinemas.com/ and https://prasadz.com/, chooses Cinemas, and reads their embedded BookMyShow widgets. It does not use District or the main BookMyShow listing pages. There is no proxy, relay, CAPTCHA solver, seat selection or checkout.
-
-Each cinema/date is read once per scan for all watchlist titles. A bad date read is UNKNOWN and does not erase the previous observations; the other dates and cinema can still produce alerts. A run with at least one complete cinema check finishes with a partial-coverage warning if another cinema fails. If no cinema completes, the run fails. A showtime listing does not confirm seat availability. Future shows only are eligible for notification.
-
-A SQLite database on the separate cinema-date-state branch retains sent events and queued delivery retries. It contains public show listings and monitor state, not Telegram tokens, chat IDs or browser cookies. State restore errors stop the scan rather than reset history. One workflow writer prevents concurrent state changes.
-
-## Email when polling fails or stops
-
-A failed run can trigger GitHub's email notifications: enable Email and Only notify for failed workflows under https://github.com/settings/notifications, and ensure you watch this repository.
-
-A scheduled run that never starts cannot fail a test. Optional independent Healthchecks.io monitoring detects this case:
-
-1. Create a free Hobbyist account at https://healthchecks.io/ using your desired notification email.
-2. Create a check with a Simple schedule: **Period 30 minutes**, **Grace Time 30 minutes**, and enable its verified Email integration.
-3. Add its UUID-based `https://hc-ping.com/<uuid>` URL as the Actions secret WATCH_HEARTBEAT_URL. Keep the real URL private.
-4. Run Movie title alerts and confirm the final step reports an accepted success signal and the external check is Up.
-
-This integration is inactive until the secret and external email check are configured. About 60 minutes without a successful check produces an overdue alert. A completed failed scan sends a failure signal. Success requires at least one complete cinema scan, Telegram settings present, and durable history saved. An empty watchlist is an intentional pause: successful lightweight runs still report success. Pause the external check if you disable the workflow entirely.
-
-The external monitor receives only an empty health signal, not movie listings, tokens or logs. An outage email tells you to investigate and manually run the workflow; it does not restart GitHub. External email monitoring cannot guarantee delivery or repair scheduler delays.
-
-## Validation
-
-Use Python 3.12 or newer:
+Use Python 3.12 or newer. With a system Chrome or Chromium, set `CHROMIUM_PATH` to its executable instead of installing a browser.
 
 ```sh
-python -m unittest discover -s tests -v
 python -m pip install -r requirements.txt
 python -m playwright install --with-deps chromium
 RUN_BROWSER_TESTS=true python -m unittest discover -s tests -v
 python watch.py inspect
 ```
 
-Tests cover the requested titles and aliases, all published dates, multiple movies, unrelated dates staying silent, new-show alerts, deduplication after narrowing the watchlist, retry after restart, incomplete date reads, state persistence and optional monitoring. Browser fixtures include delayed showtime rendering, a bad date alongside valid dates, controls below the fold, an initially empty movie selector, and paused animation-frame callbacks. The Action runs live Chromium under Xvfb.
-
+The tests use synthetic pages and simulated GitHub writes. Inspection visits the live providers without publishing. Only the separate publisher step receives the Actions token.
