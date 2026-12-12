@@ -22,10 +22,10 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
@@ -41,7 +41,33 @@ jobs:
         shell: bash
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --bookmyshow-widgets --require-matches | tee "$RUNNER_TEMP/direct.log"
+          python -u watch.py inspect --bookmyshow-widgets --require-matches --output "$RUNNER_TEMP/shows.json" | tee "$RUNNER_TEMP/direct.log"
+      - name: Check the real listings against a simulated GitHub issue
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from datetime import datetime, timedelta, timezone
+          from github_alerts import BOT, publish
+
+          shows = json.loads((Path(os.environ["RUNNER_TEMP"]) / "shows.json").read_text())
+          now = datetime.now(timezone.utc)
+          posts = []
+
+          def simulated_issue(path, body=None):
+              if body is None:
+                  return posts[:1] if path.startswith("issues?") else posts[1:]
+              posts.append(dict(body, number=1, created_at=now.isoformat(),
+                                user={"login": BOT}, html_url="simulation"))
+              return posts[-1]
+
+          print(publish(shows, simulated_issue, now))
+          print(publish(shows, simulated_issue, now + timedelta(minutes=31)))
+          if len(posts) != 1:
+              raise RuntimeError("Expected one digest across two identical scans")
+          print(f"::notice::One simulated digest for {posts[0]['body'].count('<!-- show:')} slots. No repeat.")
+          PY
       - name: Show live test results
         if: always() && github.ref == 'refs/heads/test/direct-movie-listings'
         run: |
@@ -60,10 +86,10 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
@@ -73,13 +99,13 @@ jobs:
       - name: Install Playwright
         if: steps.target.outputs.active == 'true'
         run: python -m pip install -r requirements.txt
-      - name: Read BookMyShow and District
+      - name: Read BookMyShow-hosted schedules for Allu and Prasads
         if: steps.target.outputs.active == 'true'
         id: scan
         shell: bash
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --output "$RUNNER_TEMP/shows.json" | tee "$RUNNER_TEMP/scan.log"
+          python -u watch.py inspect --bookmyshow-widgets --output "$RUNNER_TEMP/shows.json" | tee "$RUNNER_TEMP/scan.log"
       - name: Publish one digest of newly verified shows
         # Even a partial scan can verify individual listings.
         if: >-
@@ -93,6 +119,6 @@ jobs:
         if: always()
         run: |
           if [[ -f "$RUNNER_TEMP/scan.log" ]]; then
-            echo '### BookMyShow and District' >> "$GITHUB_STEP_SUMMARY"
+            echo '### BookMyShow · Allu and Prasads' >> "$GITHUB_STEP_SUMMARY"
             sed 's/^/    /' "$RUNNER_TEMP/scan.log" >> "$GITHUB_STEP_SUMMARY"
           fi
