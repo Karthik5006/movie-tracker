@@ -34,6 +34,23 @@ jobs:
         env:
           RUN_BROWSER_TESTS: 'true'
         run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
+      - name: Check the public Hyderabad showtimes link without notifications
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          python - <<'PY'
+          import os
+          from playwright.sync_api import sync_playwright
+          from bookmyshow import read_day
+          url = "https://in.bookmyshow.com/movies/hyderabad/avengers-doomsday/buytickets/ET00526287/20261217?etCodes=*&language=english&refEventCode=ET00526287"
+          with sync_playwright() as p, p.chromium.launch(executable_path=os.environ["CHROMIUM_PATH"]) as b:
+              page = b.new_page(locale="en-IN", timezone_id="Asia/Kolkata", java_script_enabled=False)
+              try:
+                  found, days = read_day(page, url, "Avengers: Doomsday", "English")
+                  print(f"::notice::BookMyShow schedule link returned {len(found)} shows and {len(days)} dates.")
+              except Exception as exc:
+                  print("::warning::Direct schedule unavailable. " + str(exc).splitlines()[0][:120])
+          PY
       - name: Inspect BookMyShow and District without Telegram or repository writes
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         timeout-minutes: 12
