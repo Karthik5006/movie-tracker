@@ -1,6 +1,7 @@
 """Keep this project's public watch history in its own branch, never reset on error."""
 import argparse
 import base64
+import hashlib
 import json
 import os
 import sqlite3
@@ -65,12 +66,17 @@ def save(directory):
         print("No history created; nothing to save")
         return
     check(target)
+    raw = target.read_bytes()
+    digest = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+    if digest == revision["sha"]:
+        print("No change to delivery history.")
+        return
     if api("GET", f"git/ref/heads/{BRANCH}", missing=True) is None:
         if revision["sha"]:
             raise RuntimeError("History branch disappeared; refusing to recreate it")
         api("POST", "git/refs", {"ref": f"refs/heads/{BRANCH}", "sha": os.environ["GITHUB_SHA"]})
     data = {"branch": BRANCH, "message": "Save cinema date watch history [skip ci]",
-            "content": base64.b64encode(target.read_bytes()).decode()}
+            "content": base64.b64encode(raw).decode()}
     if revision["sha"]:
         data["sha"] = revision["sha"]
     api("PUT", f"contents/{FILE}", data)

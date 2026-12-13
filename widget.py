@@ -84,6 +84,9 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None, standalon
         # Keep top-level navigation on the public widget. No cinema homepages.
         def route_widget(route):
             request = route.request
+            host = urlsplit(request.url).hostname or ""
+            if any(host.removeprefix("www.") == s["domain"].removeprefix("www.") for s in SITES.values()):
+                return route.abort()
             if request.is_navigation_request() and request.url != url:
                 return route.abort()
             return route.continue_()

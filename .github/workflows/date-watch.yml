@@ -5,8 +5,8 @@ on:
     - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
-      notify:
-        description: Post new shows to the GitHub issue (respects the 30-minute cooldown)
+      inspect_only:
+        description: Read the providers without changing history or sending Telegram alerts
         type: boolean
         default: false
   push:
@@ -30,89 +30,48 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements.txt
-      - name: Test with local pages in the runner's Chrome
+      - name: Run unit and browser tests
         env:
           RUN_BROWSER_TESTS: 'true'
         run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
-
-      - name: Verify public District movie links and date tabs
+      - name: Inspect BookMyShow and District without Telegram or repository writes
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python - <<'PY'
-          import json,os
-          from playwright.sync_api import sync_playwright
-          from district import scan_movie
-          from pathlib import Path
-          with sync_playwright() as p,p.chromium.launch(executable_path=os.environ['CHROMIUM_PATH']) as b:
-           for movie,url in json.load(open('config.json'))['movie_pages']['District'].items():
-            try:
-             rows,errors=scan_movie(b,movie,url)
-             print(f"::notice::District {movie} {len(rows)} listings {len(set(r['venue'] for r in rows))} cinemas {len(set(r['at'][:10] for r in rows))} dates {len(errors)} errors {str(errors[:1])[:170]}", flush=True)
-            except Exception as e:print(f"::warning::District {movie} {str(e)[:220]}",flush=True)
-          PY
-      - name: Check BookMyShow-hosted widgets without opening cinema sites or posting alerts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
-        timeout-minutes: 7
-        shell: bash
-        run: |
-          export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --bookmyshow-widgets --require-matches --output "$RUNNER_TEMP/shows.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/direct.log"
-      - name: Check the real listings against a simulated GitHub issue
-        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
-        run: |
+          python -u watch.py inspect --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html"
           python - <<'PY'
           import json, os
           from pathlib import Path
-          from datetime import datetime, timedelta, timezone
-          from github_alerts import BOT, publish
+          from telegram_alerts import deliver_snapshot
+          from watch import database
 
-          shows = json.loads((Path(os.environ["RUNNER_TEMP"]) / "shows.json").read_text())
-          for field in ("format", "language"):
-              values = sorted({row[field] for row in shows if row.get(field)})
-              print(f"::notice::BookMyShow {field} labels · " + " | ".join(values))
-          now = datetime.now(timezone.utc)
-          posts = []
-
-          def simulated_issue(path, body=None):
-              if body is None:
-                  return posts[:1] if path.startswith("issues?") else posts[1:]
-              posts.append(dict(body, number=1, created_at=now.isoformat(),
-                                user={"login": BOT}, html_url="simulation"))
-              return posts[-1]
-
-          print(publish(shows, simulated_issue, now))
-          print(publish(shows, simulated_issue, now + timedelta(minutes=31)))
-          if len(posts) != 1:
-              raise RuntimeError("Expected one digest across two identical scans")
-          print(f"::notice::One simulated digest for {posts[0]['body'].count('<!-- show:')} slots. No repeat.")
+          batches = json.loads((Path(os.environ["RUNNER_TEMP"]) / "providers.json").read_text())
+          db = database(":memory:")
+          for _ in range(2):
+              if deliver_snapshot(db, batches, lambda _: exit("Unexpected alert")):
+                  raise RuntimeError("Expected a silent first scan and replay")
+          print("::notice::Silent baseline and replay verified.")
           PY
-      - name: Save the filterable schedule
+      - name: Save test schedule
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         uses: actions/upload-artifact@v6
         with:
           name: Hyderabad-showtimes
           path: ${{ runner.temp }}/Hyderabad-showtimes.html
           retention-days: 2
-          if-no-files-found: error
-      - name: Show live test results
-        if: always() && github.ref == 'refs/heads/test/direct-movie-listings'
-        run: |
-          if [[ -f "$RUNNER_TEMP/direct.log" ]]; then
-            sed 's/^/    /' "$RUNNER_TEMP/direct.log" >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   scan:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     concurrency:
-      group: movie-show-alerts
+      group: cinema-date-watch-${{ github.ref }}
       cancel-in-progress: false
-    timeout-minutes: 8
+    timeout-minutes: 15
     permissions:
-      contents: read
-      issues: write
+      contents: write
+    env:
+      STATE_DIR: ${{ github.workspace }}/data
     steps:
       - uses: actions/checkout@v5
         with:
@@ -121,30 +80,40 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Check watchlist
+      - name: Check movie watchlist
         id: target
         run: echo "active=$(python watch.py active)" >> "$GITHUB_OUTPUT"
       - name: Install Playwright
         if: steps.target.outputs.active == 'true'
         run: python -m pip install -r requirements.txt
-      - name: Read BookMyShow-hosted schedules for Allu and Prasads
+      - name: Read only BookMyShow and District
         if: steps.target.outputs.active == 'true'
         id: scan
         shell: bash
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --bookmyshow-widgets --output "$RUNNER_TEMP/shows.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
-      - name: Publish one digest of newly verified shows
-        # Even a partial scan can verify individual listings.
-        if: >-
-          !cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure') &&
-          (github.event_name == 'schedule' || inputs.notify)
+          python -u watch.py inspect --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
+      - name: Restore Telegram history
+        id: restore
+        if: steps.target.outputs.active == 'true' && !inputs.inspect_only
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python github_alerts.py "$RUNNER_TEMP/shows.json" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: Save the filterable schedule for a manual run
-        if: github.event_name == 'workflow_dispatch' && steps.scan.outcome == 'success'
+        run: python state_sync.py restore
+      - name: Send one format-wise Telegram digest for new listings
+        id: deliver
+        if: steps.restore.outcome == 'success'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python telegram_alerts.py "$RUNNER_TEMP/providers.json"
+      - name: Save provider delivery history
+        id: save
+        if: always() && steps.restore.outcome == 'success' && steps.deliver.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python state_sync.py save
+      - name: Save manual inspection report
+        if: github.event_name == 'workflow_dispatch' && inputs.inspect_only && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
           name: Hyderabad-showtimes
@@ -154,6 +123,16 @@ jobs:
         if: always()
         run: |
           if [[ -f "$RUNNER_TEMP/scan.log" ]]; then
-            echo '### BookMyShow · Allu and Prasads' >> "$GITHUB_STEP_SUMMARY"
-            sed 's/^/    /' "$RUNNER_TEMP/scan.log" >> "$GITHUB_STEP_SUMMARY"
+            echo '### BookMyShow and District' >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^::(warning|notice)::' "$RUNNER_TEMP/scan.log" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Report workflow health if configured
+        if: always() && !inputs.inspect_only
+        env:
+          WATCH_HEARTBEAT_URL: ${{ secrets.WATCH_HEARTBEAT_URL }}
+          WATCH_JOB_STATUS: ${{ job.status }}
+          WATCH_ACTIVE: ${{ steps.target.outputs.active }}
+          WATCH_READY: ${{ steps.deliver.outcome == 'success' }}
+          WATCH_SCAN: ${{ steps.scan.outcome }}
+          WATCH_SAVED: ${{ steps.save.outcome }}
+        run: python3 heartbeat.py

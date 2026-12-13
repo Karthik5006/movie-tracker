@@ -1,8 +1,6 @@
 """Read the public Hyderabad date tabs and cinema cards on District movie pages."""
-import json
 import re
 from datetime import date, datetime
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from listings import IST, normalized_title, venue_id
@@ -21,7 +19,7 @@ READ = """els => els.filter(el=>el.getClientRects().length).map(el=>({
 
 def valid_page(url):
     parsed = urlsplit(url)
-    return (parsed.scheme == "https" and parsed.netloc == "www.district.in"
+    return bool(parsed.scheme == "https" and parsed.netloc == "www.district.in"
             and re.fullmatch(r"/movies/[a-z0-9-]+-movie-tickets-in-hyderabad-MV[0-9]+", parsed.path))
 
 

@@ -7,6 +7,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from district import scan_movie
 from listings import CINEMAS, INDEXES, format_order, portal_for, scan_source, screening_key
 from widget import IST, SITES, TITLE_ALIASES, normalized_title, scan_direct_widgets
 
@@ -22,7 +23,7 @@ def config():
 
 
 # Compatibility helpers for reading and testing the previous SQLite watch history.
-# Scheduled scans now use the GitHub issue as their sole delivery log.
+# New Telegram alerts have separate tables. Never replay the legacy queue.
 def database(path):
     db = sqlite3.connect(path)
     db.executescript("""
@@ -158,13 +159,35 @@ def scan(browser, movies, pages, require_matches=False, widgets_only=False):
     return shows, 1 if require_matches and incomplete else status
 
 
+def provider_batches(browser, movies, pages):
+    """Read each BookMyShow widget once and each District movie independently."""
+    batches = []
+    try:
+        rows, errors = scan_direct_widgets(browser, movies)
+    except Exception as error:
+        rows, errors = [], [str(error)]
+    for movie in movies:
+        batches.append(dict(source="BookMyShow", movie=movie, complete=not errors,
+                            errors=errors, rows=[row for row in rows if row["movie"] == movie]))
+    for movie in movies:
+        try:
+            url = pages["District"][movie]
+            rows, errors = scan_movie(browser, movie, url)
+        except Exception as error:
+            rows, errors = [], [f"{type(error).__name__} {str(error).splitlines()[0][:180]}"]
+        batches.append(dict(source="District", movie=movie, complete=not errors,
+                            errors=errors, rows=rows))
+    return batches
+
+
 def write_report(path, shows, checked, partial=False):
     unique = {}
     for row in shows:
         at = datetime.fromisoformat(row["at"]).astimezone(IST)
         if at > checked and portal_for(row["url"]):
             unique.setdefault(screening_key(row), {
-                **row, "cinema": CINEMAS[row["venue"]], "day": at.date().isoformat(),
+                **row, "cinema": CINEMAS.get(row["venue"]) or row["cinema"],
+                "source": portal_for(row["url"]), "day": at.date().isoformat(),
                 "time": at.strftime("%I:%M %p").lstrip("0"), "at": at.isoformat(),
             })
     data = {"checked": checked.astimezone(IST).strftime("%d %b %Y · %I:%M %p IST"),
@@ -178,6 +201,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["inspect", "active"])
     parser.add_argument("--output", type=Path, help="Write listing JSON for the GitHub publisher")
+    parser.add_argument("--snapshot", type=Path, help="Save verified provider batches for Telegram")
     parser.add_argument("--report", type=Path, help="Write a filterable HTML schedule snapshot")
     parser.add_argument("--require-matches", action="store_true",
                         help="Live test only. Require verified slots for each movie on each provider")
@@ -195,12 +219,28 @@ def main():
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         with p.chromium.launch(headless=True, executable_path=os.environ.get("CHROMIUM_PATH")) as browser:
-            shows, status = scan(browser, movies, pages, args.require_matches, args.bookmyshow_widgets)
+            if args.bookmyshow_widgets:
+                shows, status = scan(browser, movies, pages, args.require_matches, True)
+                partial = bool(status)
+            else:
+                batches = provider_batches(browser, movies, pages)
+                if args.snapshot:
+                    args.snapshot.write_text(json.dumps(batches))
+                shows = [r for batch in batches for r in batch["rows"]]
+                for batch in batches:
+                    label = f"{batch['source']} · {batch['movie']}"
+                    level = "notice" if batch["complete"] else "warning"
+                    reason = "" if batch["complete"] else " · UNKNOWN · " + batch["errors"][0]
+                    print(f"::{level}::{label} · {len(batch['rows'])} listings{reason}", flush=True)
+                partial = not all(batch["complete"] for batch in batches)
+                status = int(not any(batch["complete"] for batch in batches))
+                if args.require_matches and any(not b["rows"] or not b["complete"] for b in batches):
+                    status = 1
     for row in sorted(shows, key=format_order):
         print(f"{row.get('format') or 'Format not listed'} · {row.get('language') or 'Language not listed'}"
-              f" · {row['movie']} · {row['venue']} · {row['at']} · {row['url']}")
+              f" · {row['movie']} · {row['venue']} · {row['at']} · {portal_for(row['url'])}")
     if args.report:
-        write_report(args.report, shows, datetime.now(IST), partial=bool(status))
+        write_report(args.report, shows, datetime.now(IST), partial=partial)
     if args.output:
         args.output.write_text(json.dumps(shows))
     return status
