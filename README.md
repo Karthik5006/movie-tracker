@@ -9,7 +9,13 @@ The scheduled GitHub Actions workflow reads public booking widgets directly on *
 3. To check live coverage, open **Actions → Movie title alerts → Run workflow** on `main`. Leave **Post new shows** unchecked for inspection. Check the run summary for both cinemas. A manual run with posting enabled uses the same delivery history and cooldown as scheduled scans.
 4. When a matching future show first appears, GitHub Actions opens **New shows at Allu Cinemas and Prasads**. Subscribe to that issue to follow later comments. You can then stop watching other issues if desired. Keep the issue and its comments intact. Deleting them or editing out their hidden show identifiers can cause repeats.
 
-The first digest includes all matching future showtimes already listed. Later digests include only new combinations of movie, cinema, date and start time in IST. Different languages or formats reporting the same slot count once. A listing does not guarantee available seats.
+The first digest includes all matching future showtimes already listed. Later digests group new shows by format and language. A movie at the same cinema, date and time in IST counts separately for each listed format and language combination. Repeated listings with the same labels count once. A listing does not guarantee available seats.
+
+## Screen formats and languages
+
+The tracker reads parenthesized labels and the final language suffix from BookMyShow's movie title. It removes a repeated language tag and keeps the original title in the JSON output. New labels appear in filters automatically. Missing labels appear as “Not listed”. A provider label describes the advertised presentation and does not establish a physical screen number. Changes to a label can make a previously seen show appear new.
+
+On manual runs and test branch pushes, download **Hyderabad-showtimes** from the run's artifacts within two days. Extract the HTML file and open it in a browser to filter by format, language, film, cinema or date. The report shows upcoming listings at the time of the scan. Scheduled scans do not store artifacts.
 
 ## Timing and reliability
 
@@ -35,7 +41,7 @@ Use Python 3.12 or newer. With a system Chrome or Chromium, set `CHROMIUM_PATH` 
 python -m pip install -r requirements.txt
 python -m playwright install --with-deps chromium
 RUN_BROWSER_TESTS=true python -m unittest discover -s tests -v
-python watch.py inspect --bookmyshow-widgets
+python watch.py inspect --bookmyshow-widgets --report showtimes-snapshot.html
 ```
 
 The tests use synthetic pages and simulated GitHub writes. The test branch also reads live BookMyShow schedules and simulates delivery against an in-memory issue. Inspection never posts an alert. Only the separate publisher step receives the Actions token.

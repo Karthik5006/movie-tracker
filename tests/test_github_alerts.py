@@ -102,3 +102,19 @@ class DigestTests(unittest.TestCase):
                 patch("github_alerts.urlopen", side_effect=[first, second]) as call:
             self.assertEqual(api("issues?per_page=100"), [{"number": 1}, {"number": 2}])
             self.assertTrue(call.call_args.args[0].full_url.endswith("?per_page=100&page=2"))
+
+    def test_same_time_new_format_or_language_is_a_new_show(self):
+        original = dict(show(), format="Studio - Wide", language="தமிழ்")
+        equivalent = dict(show(DISTRICT), format="STUDIO-wide", language="தமிழ்")
+        publish([original, equivalent], self.api, self.now)
+        self.assertEqual(self.posts[0]["body"].count("<!-- show:"), 1)
+        self.assertIn("Studio - Wide", self.posts[0]["body"])
+        self.assertIn("தமிழ்", self.posts[0]["body"])
+        self.now += timedelta(minutes=31)
+        variants = [dict(original, format="Aperture 9"), dict(original, language="Klingon")]
+        publish([original, *variants], self.api, self.now)
+        self.assertEqual(self.posts[1]["body"].count("<!-- show:"), 2)
+        self.assertIn("Aperture 9", self.posts[1]["body"])
+        self.assertIn("Klingon", self.posts[1]["body"])
+        publish(variants, self.api, self.now + timedelta(hours=1))
+        self.assertEqual(len(self.posts), 2)

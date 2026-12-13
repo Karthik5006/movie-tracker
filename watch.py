@@ -7,7 +7,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from listings import INDEXES, scan_source
+from listings import CINEMAS, INDEXES, format_order, portal_for, scan_source, screening_key
 from widget import IST, SITES, TITLE_ALIASES, normalized_title, scan_direct_widgets
 
 
@@ -138,13 +138,13 @@ def scan(browser, movies, pages, require_matches=False, widgets_only=False):
         except Exception as exc:
             errors = [f"{type(exc).__name__} {str(exc).splitlines()[0]}"]
         if require_matches:
-            counts = {movie: len({(r["venue"], r["at"]) for r in found if r["movie"] == movie})
+            counts = {movie: len({screening_key(r) for r in found if r["movie"] == movie})
                       for movie in movies}
             if not errors and not all(counts.values()):
                 errors.append("Live test could not confirm both movies at the target cinemas")
             if widgets_only:
                 for venue in SITES:
-                    slots = {(r["movie"], r["at"]) for r in found if r["venue"] == venue}
+                    slots = {(r["movie"], screening_key(r)) for r in found if r["venue"] == venue}
                     summary = ", ".join(f"{movie} {sum(m == movie for m, _ in slots)}" for movie in movies)
                     print(f"::notice::{source} · {venue} · {summary}", flush=True)
             level = "error" if errors else "notice"
@@ -158,10 +158,27 @@ def scan(browser, movies, pages, require_matches=False, widgets_only=False):
     return shows, 1 if require_matches and incomplete else status
 
 
+def write_report(path, shows, checked, partial=False):
+    unique = {}
+    for row in shows:
+        at = datetime.fromisoformat(row["at"]).astimezone(IST)
+        if at > checked and portal_for(row["url"]):
+            unique.setdefault(screening_key(row), {
+                **row, "cinema": CINEMAS[row["venue"]], "day": at.date().isoformat(),
+                "time": at.strftime("%I:%M %p").lstrip("0"), "at": at.isoformat(),
+            })
+    data = {"checked": checked.astimezone(IST).strftime("%d %b %Y · %I:%M %p IST"),
+            "partial": partial, "shows": list(unique.values())}
+    template = Path(__file__).with_name("showtimes.html").read_text()
+    payload = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
+    path.write_text(template.replace("/*SHOWS*/", payload), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["inspect", "active"])
     parser.add_argument("--output", type=Path, help="Write listing JSON for the GitHub publisher")
+    parser.add_argument("--report", type=Path, help="Write a filterable HTML schedule snapshot")
     parser.add_argument("--require-matches", action="store_true",
                         help="Live test only. Require verified slots for each movie on each provider")
     parser.add_argument("--bookmyshow-widgets", action="store_true",
@@ -179,8 +196,11 @@ def main():
     with sync_playwright() as p:
         with p.chromium.launch(headless=True, executable_path=os.environ.get("CHROMIUM_PATH")) as browser:
             shows, status = scan(browser, movies, pages, args.require_matches, args.bookmyshow_widgets)
-    for row in shows:
-        print(f"{row['movie']} · {row['venue']} · {row['at']} · {row['url']}")
+    for row in sorted(shows, key=format_order):
+        print(f"{row.get('format') or 'Format not listed'} · {row.get('language') or 'Language not listed'}"
+              f" · {row['movie']} · {row['venue']} · {row['at']} · {row['url']}")
+    if args.report:
+        write_report(args.report, shows, datetime.now(IST), partial=bool(status))
     if args.output:
         args.output.write_text(json.dumps(shows))
     return status

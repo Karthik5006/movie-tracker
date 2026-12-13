@@ -11,7 +11,7 @@ on:
         default: false
   push:
     branches: [main, test/direct-movie-listings]
-    paths: ['*.py', 'schedule.js', 'config.json', 'requirements.txt', '.github/workflows/date-watch.yml', 'tests/**']
+    paths: ['*.py', 'schedule.js', 'showtimes.html', 'config.json', 'requirements.txt', '.github/workflows/date-watch.yml', 'tests/**']
   pull_request:
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --bookmyshow-widgets --require-matches --output "$RUNNER_TEMP/shows.json" | tee "$RUNNER_TEMP/direct.log"
+          python -u watch.py inspect --bookmyshow-widgets --require-matches --output "$RUNNER_TEMP/shows.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/direct.log"
       - name: Check the real listings against a simulated GitHub issue
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         run: |
@@ -52,6 +52,9 @@ jobs:
           from github_alerts import BOT, publish
 
           shows = json.loads((Path(os.environ["RUNNER_TEMP"]) / "shows.json").read_text())
+          for field in ("format", "language"):
+              values = sorted({row[field] for row in shows if row.get(field)})
+              print(f"::notice::BookMyShow {field} labels · " + " | ".join(values))
           now = datetime.now(timezone.utc)
           posts = []
 
@@ -68,6 +71,14 @@ jobs:
               raise RuntimeError("Expected one digest across two identical scans")
           print(f"::notice::One simulated digest for {posts[0]['body'].count('<!-- show:')} slots. No repeat.")
           PY
+      - name: Save the filterable schedule
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Hyderabad-showtimes
+          path: ${{ runner.temp }}/Hyderabad-showtimes.html
+          retention-days: 2
+          if-no-files-found: error
       - name: Show live test results
         if: always() && github.ref == 'refs/heads/test/direct-movie-listings'
         run: |
@@ -105,7 +116,7 @@ jobs:
         shell: bash
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --bookmyshow-widgets --output "$RUNNER_TEMP/shows.json" | tee "$RUNNER_TEMP/scan.log"
+          python -u watch.py inspect --bookmyshow-widgets --output "$RUNNER_TEMP/shows.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
       - name: Publish one digest of newly verified shows
         # Even a partial scan can verify individual listings.
         if: >-
@@ -115,6 +126,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python github_alerts.py "$RUNNER_TEMP/shows.json" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Save the filterable schedule for a manual run
+        if: github.event_name == 'workflow_dispatch' && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Hyderabad-showtimes
+          path: ${{ runner.temp }}/Hyderabad-showtimes.html
+          retention-days: 2
       - name: Show scan coverage
         if: always()
         run: |

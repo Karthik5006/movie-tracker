@@ -28,9 +28,22 @@ def normalized_title(title):
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
+def listing_details(title):
+    """Read the widget's Title (format)(optional repeated language) - language."""
+    text = " ".join(title.split())
+    # The final suffix is outside parentheses. Internal hyphens belong to the format.
+    suffix = re.search(r"\s+[-–—]\s+([^()]+)$", text)
+    language = suffix[1].strip() if suffix else None
+    prefix = text[:suffix.start()] if suffix else text
+    tags = re.findall(r"\(([^()]*)\)", prefix)
+    formats = [tag.strip() for tag in tags if tag.strip() and
+               (not language or tag.strip().casefold() != language.casefold())]
+    return {"format": " · ".join(formats) or None, "language": language}
+
+
 def matching_title(title, movie, family=False):
     # DNK matches DNK - Telugu / DNK (2D) - Telugu, but not DNK 2 or another title.
-    name = re.split(r"\s+-\s+|\(", title, maxsplit=1)[0].strip()
+    name = re.split(r"\s+[-–—]\s+|\(", title, maxsplit=1)[0].strip()
     requested = normalized_title(movie)
     for aliases in TITLE_ALIASES.values():
         if requested in aliases:
@@ -244,6 +257,7 @@ def scan_direct_widgets(browser, movies, today=None):
         errors.extend(f"{venue} {day} {error}" for day, error in catalog["errors"].items())
         for day, observations in catalog["days"].items():
             for movie, result in observations.items():
-                rows.extend(dict(venue=venue, movie=movie, at=row["at"], url=widget_url(site))
-                            for row in result["rows"])
+                for row in result["rows"]:
+                    rows.append({**row, "venue": venue, "movie": movie, "url": widget_url(site),
+                                 **listing_details(row["title"])})
     return rows, errors

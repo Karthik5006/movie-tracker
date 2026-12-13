@@ -3,6 +3,7 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from unicodedata import normalize
 
 from widget import IST, SITES, TITLE_ALIASES, normalized_title, widget_url
 
@@ -15,6 +16,24 @@ HOSTS = {"in.bookmyshow.com": "BookMyShow", "district.in": "District",
          "www.district.in": "District"}
 READ_PAGE = Path(__file__).with_name("schedule.js").read_text()
 CLOCK = re.compile(r"\b(\d{1,2}):([0-5]\d)\s*([AP]M)\b", re.I)
+
+
+def label_key(label):
+    """Compare provider spelling without inventing equivalences or language names."""
+    text = " ".join(normalize("NFC", label or "").casefold().split())
+    return re.sub(r"\s*[-–—]\s*", "-", text)
+
+
+def screening_key(row):
+    at = datetime.fromisoformat(row["at"]).astimezone(IST)
+    base = (row["movie"].casefold(), row["venue"], at.isoformat())
+    labels = (label_key(row.get("format")), label_key(row.get("language")))
+    return base + labels if any(labels) else base
+
+
+def format_order(row):
+    fmt, lang = label_key(row.get("format")), label_key(row.get("language"))
+    return (not fmt, fmt, not lang, lang, row["at"], row["movie"], row["venue"])
 
 
 def portal_for(url):

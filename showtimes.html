@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hyderabad showtimes</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#19253d;--muted:#57667e;--line:#dae0e9;--accent:#4145ba}
+body{margin:0;background:#f5f6fa;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:38px 24px}
+header,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(26px,4vw,40px);line-height:1.15;margin:8px 0;letter-spacing:-.04em}
+strong{font-size:12px;color:var(--accent);letter-spacing:.12em}
+p{margin:4px 0;color:var(--muted)}
+#stamp{font-size:13px}
+#filters{display:grid;grid-template-columns:1.25fr 1fr 1.15fr 1.5fr 1fr;gap:12px;margin:24px 0 18px}
+label{font-size:13px;font-weight:600;min-width:0}
+select,button{font:inherit;border-radius:8px;cursor:pointer;color:var(--ink)}
+select{background:white;border:1px solid #bfc8d8;padding:10px 8px;max-width:100%}
+#filters select{display:block;width:100%;margin-top:6px;font-size:14px;font-weight:400;text-overflow:ellipsis}
+button{color:var(--accent);border:0;background:none;padding:8px}
+.bar{margin-bottom:14px}
+.bar label select{margin-left:6px;background:none;padding:6px}
+#count{font-weight:650}
+section{background:white;border-radius:12px;border:1px solid var(--line);overflow:hidden}
+article{display:grid;grid-template-columns:1.55fr 1.25fr .9fr 1.7fr;align-items:center;gap:20px;padding:18px 20px}
+article+article{border-top:1px solid var(--line)}
+article:hover{background:#fbfbff}
+small{display:block;color:var(--muted);font-size:13px;margin-top:3px}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.times{display:flex;flex-wrap:wrap;gap:6px}
+.time{font-size:13px;font-weight:600;background:#eef0ff;color:#393f9d;padding:5px 9px;border-radius:6px;font-variant-numeric:tabular-nums}
+.missing{font-weight:400;color:var(--muted)}
+#empty{text-align:center;padding:32px}
+footer{margin-top:16px;color:var(--muted);font-size:13px}
+#warning{color:#9d4300}
+@media(max-width:880px){
+#filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+#filters label:first-child{grid-column:1/-1}
+article{grid-template-columns:1fr 1fr;gap:14px;padding:16px}
+main{padding:20px 14px}
+}
+@media(max-width:520px){
+article{grid-template-columns:1fr}
+.times{grid-column:1/-1}
+.bar{gap:6px;font-size:14px}
+}
+</style>
+<main>
+<header>
+<div><strong>HYDERABAD &nbsp; / &nbsp; CINEMA</strong><h1>Showtimes</h1></div>
+<div id="stamp"></div>
+</header>
+<p id="warning" hidden>Some schedules could not be verified. Results may be incomplete.</p>
+<div id="filters"></div>
+<div class="bar">
+<div><span id="count" aria-live="polite"></span> <button type="button" id="clear">Clear filters</button></div>
+<label>Sort by<select id="order">
+<option value="format">Format</option><option value="language">Language</option>
+<option value="day">Date</option><option value="cinema">Cinema</option><option value="movie">Movie</option>
+</select></label>
+</div>
+<section id="results" aria-label="Showtimes"></section>
+<p id="empty" hidden>No matching shows. Try changing a filter.</p>
+<footer>Times are in IST. Formats and languages come from the listings. “Not listed” means the provider omitted the label. Open the cinema link to check current availability.</footer>
+</main>
+<script id="schedule" type="application/json">/*SHOWS*/</script>
+<script>
+const $ = id => document.getElementById(id);
+const {checked, shows, partial} = JSON.parse($('schedule').textContent);
+$('stamp').textContent = 'Snapshot  /  ' + checked;
+$('warning').hidden = !partial;
+const fields = {format:'Format',language:'Language',movie:'Movie',cinema:'Cinema',day:'Date'};
+const dayName = day => new Date(day + 'T12:00:00Z').toLocaleDateString('en-GB',
+    {timeZone:'UTC',weekday:'short',day:'numeric',month:'short',year:'numeric'});
+const label = (field, value) => field === 'day' ? dayName(value) : value || 'Not listed';
+const compare = (a,b) => !a && b ? 1 : a && !b ? -1 : (a || '').localeCompare(b || '', 'en', {numeric:true});
+function add(parent, tag, text, className='') {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    if (className) el.className = className;
+    parent.append(el);
+    return el;
+}
+for (const [key, caption] of Object.entries(fields)) {
+    const select = add(add($('filters'), 'label', caption), 'select');
+    select.id = key;
+    select.add(new Option('All', ''));
+    const values = [...new Set(shows.map(row => row[key] || ''))].sort(compare);
+    for (const value of values) select.add(new Option(label(key, value), JSON.stringify(value)));
+    select.onchange = render;
+}
+function render() {
+    const visible = shows.filter(row => Object.keys(fields).every(key =>
+        !$(key).value || (row[key] || '') === JSON.parse($(key).value)));
+    $('count').textContent = visible.length + ' of ' + shows.length + ' listings';
+    $('empty').hidden = visible.length !== 0;
+    $('results').hidden = visible.length === 0;
+    const groups = new Map();
+    for (const row of visible.sort((a,b) => a.at.localeCompare(b.at))) {
+        const key = JSON.stringify(Object.keys(fields).map(k => row[k]));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+    }
+    const sort = $('order').value;
+    const sorted = [...groups.values()].sort(([a],[b]) =>
+        compare(a[sort],b[sort]) || a.at.localeCompare(b.at) || compare(a.movie,b.movie));
+    $('results').replaceChildren();
+    for (const group of sorted) {
+        const row = group[0], card = add($('results'),'article');
+        const film = add(card,'div');
+        add(film,'b',row.movie);
+        const link = add(add(film,'small'),'a',row.cinema);
+        link.href = row.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const format = add(card,'div');
+        add(format,'b',label('format',row.format),row.format ? '' : 'missing');
+        add(format,'small',row.language || 'Language not listed');
+        add(add(card,'div'),'b',dayName(row.day));
+        const times = add(card,'div','','times');
+        for (const entry of group) add(times,'span',entry.time,'time').title = entry.title || entry.movie;
+    }
+}
+$('order').onchange = render;
+$('clear').onclick = () => {
+    for (const key in fields) $(key).value = '';
+    render();
+};
+render();
+</script>
+</html>

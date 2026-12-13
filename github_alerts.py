@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from listings import CINEMAS, IST, portal_for
+from listings import CINEMAS, IST, format_order, portal_for, screening_key
 
 THREAD = "<!-- movie-tracker:hyderabad:v1 -->"
 TITLE = "New shows at Allu Cinemas and Prasads"
@@ -49,15 +49,21 @@ def group_shows(shows, now):
         at = datetime.fromisoformat(row["at"]).astimezone(IST)
         if at <= now:
             continue
-        movie, venue, url = row["movie"], row["venue"], row["url"]
+        venue, url = row["venue"], row["url"]
         portal = portal_for(url)
         if not portal or venue not in CINEMAS:
             raise ValueError("Unexpected listing source or cinema")
-        # Providers can use different labels for the same screening.
-        key = json.dumps([movie.casefold(), venue, at.isoformat()])
+        key = json.dumps(screening_key(row))
         digest = hashlib.sha256(key.encode()).hexdigest()[:32]
-        groups.setdefault(digest, (at, movie, venue, {}))[3][portal] = url
+        _, links = groups.setdefault(digest, (row, {}))
+        links[portal] = url
     return groups
+
+
+def display_label(value):
+    # Provider text cannot supply Markdown links, mentions or delivery markers.
+    text = " ".join((value or "Not listed").split()).replace("`", "ʼ")
+    return f"`{text}`"
 
 
 def publish(shows, request=api, now=None):
@@ -85,9 +91,17 @@ def publish(shows, request=api, now=None):
              "Listings can change. Check the booking page for seat availability.", ""]
     count = 0
     size = sum(map(len, lines)) + len(lines)
-    for key, (at, movie, venue, links) in sorted(groups.items(), key=lambda pair: pair[1][:3]):
+    previous = None
+    for key, (row, links) in sorted(groups.items(), key=lambda pair: format_order(pair[1][0])):
+        at = datetime.fromisoformat(row["at"]).astimezone(IST)
+        movie, venue = row["movie"], row["venue"]
+        labels = (row.get("format"), row.get("language"))
+        heading = ""
+        if labels != previous:
+            heading = f"\n#### Format {display_label(labels[0])} · Language {display_label(labels[1])}\n\n"
+            previous = labels
         sources = " · ".join(f"[{portal}](<{url}>)" for portal, url in sorted(links.items()))
-        line = (f"- **{movie}** · {CINEMAS[venue]} · {at:%a %d %b %Y, %I:%M %p} · "
+        line = (heading + f"- **{movie}** · {CINEMAS[venue]} · {at:%a %d %b %Y, %I:%M %p} · "
                 f"{sources} <!-- show:{key} -->")
         if size + len(line) > 60000:
             break  # Any remaining live listings will be eligible next scan.
