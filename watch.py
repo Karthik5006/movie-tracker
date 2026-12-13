@@ -7,6 +7,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from bookmyshow import scan_movie as scan_city
 from district import scan_movie
 from listings import CINEMAS, INDEXES, format_order, portal_for, scan_source, screening_key
 from widget import IST, SITES, TITLE_ALIASES, normalized_title, scan_direct_widgets
@@ -160,15 +161,27 @@ def scan(browser, movies, pages, require_matches=False, widgets_only=False):
 
 
 def provider_batches(browser, movies, pages):
-    """Read each BookMyShow widget once and each District movie independently."""
-    batches = []
-    try:
-        rows, errors = scan_direct_widgets(browser, movies)
-    except Exception as error:
-        rows, errors = [], [str(error)]
+    """Watch the city first. Retain the two BMS widgets if a movie cannot be read."""
+    batches, fallback = [], []
     for movie in movies:
-        batches.append(dict(source="BookMyShow", movie=movie, complete=not errors,
-                            errors=errors, rows=[row for row in rows if row["movie"] == movie]))
+        if "BookMyShow" in pages:
+            try:
+                rows, errors = scan_city(browser, movie, pages["BookMyShow"][movie])
+            except Exception as error:
+                rows, errors = [], [f"{type(error).__name__} {str(error).splitlines()[0][:180]}"]
+            batches.append(dict(source="BookMyShow", scope="city", movie=movie,
+                                complete=not errors, errors=errors, rows=rows))
+            if not errors:
+                continue
+        fallback.append(movie)
+    if fallback:
+        try:
+            rows, errors = scan_direct_widgets(browser, fallback)
+        except Exception as error:
+            rows, errors = [], [str(error)]
+        for movie in fallback:
+            batches.append(dict(source="BookMyShow", scope="widgets", movie=movie, complete=not errors,
+                                errors=errors, rows=[r for r in rows if r["movie"] == movie]))
     for movie in movies:
         try:
             url = pages["District"][movie]
@@ -228,10 +241,12 @@ def main():
                     args.snapshot.write_text(json.dumps(batches))
                 shows = [r for batch in batches for r in batch["rows"]]
                 for batch in batches:
-                    label = f"{batch['source']} · {batch['movie']}"
+                    scope = " " + batch["scope"] if "scope" in batch else ""
+                    venues = len({r["venue"] for r in batch["rows"]})
+                    label = f"{batch['source']}{scope} · {batch['movie']}"
                     level = "notice" if batch["complete"] else "warning"
                     reason = "" if batch["complete"] else " · UNKNOWN · " + batch["errors"][0]
-                    print(f"::{level}::{label} · {len(batch['rows'])} listings{reason}", flush=True)
+                    print(f"::{level}::{label} · {len(batch['rows'])} listings at {venues} cinemas{reason}", flush=True)
                 partial = not all(batch["complete"] for batch in batches)
                 status = int(not any(batch["complete"] for batch in batches))
                 if args.require_matches and any(not b["rows"] or not b["complete"] for b in batches):

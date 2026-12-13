@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from bookmyshow import valid_schedule
 from district import valid_page
 from listings import CINEMAS, IST, format_order, portal_for, screening_key
 from watch import database
@@ -41,6 +42,8 @@ def check_source(source, row):
     if portal_for(row["url"]) == source:
         if source == "BookMyShow" and row["venue"] in SITES and row["url"] == widget_url(SITES[row["venue"]]):
             return
+        if source == "BookMyShow" and valid_schedule(row["url"]) and row.get("cinema") and row.get("session"):
+            return
         if source == "District" and valid_page(row["url"]):
             return
     raise ValueError("Unexpected listing source")
@@ -63,7 +66,9 @@ def render(groups):
         if heading != last:
             entry.append("\n<b>" + escape(" · ".join(heading)) + "</b>")
         links = " · ".join(f'<a href="{escape(url)}">{source}</a>' for source, url in sorted(sources.items()))
-        entry.append(f"{escape(row['movie'])} · {escape(cinema)}\n{at:%d %b, %I:%M %p} · {links}")
+        screen = row.get("screen")
+        detail = f" · {escape(screen)}" if screen and screen.casefold() != heading[0].casefold() else ""
+        entry.append(f"{escape(row['movie'])} · {escape(cinema)}{detail}\n{at:%d %b, %I:%M %p} · {links}")
         if len("\n".join(lines + entry).encode("utf-16-le")) > 7900:
             break
         lines.extend(entry)
@@ -91,8 +96,11 @@ def deliver_snapshot(db, batches, notify=send, now=None):
             source, movie = batch["source"], batch["movie"]
             if source not in {"BookMyShow", "District"}:
                 raise ValueError("Unknown provider")
+            # Existing widget history covers two cinemas only. Baseline the expanded
+            # schedule separately so the first city scan never announces old shows.
+            scope = "BookMyShow/city" if source == "BookMyShow" and batch.get("scope") == "city" else source
             initialized = db.execute("SELECT 1 FROM provider_baseline WHERE source=? AND movie=?",
-                                     (source, movie)).fetchone()
+                                     (scope, movie)).fetchone()
             if not initialized and not batch["complete"]:
                 continue
             for row in batch["rows"]:
@@ -109,8 +117,8 @@ def deliver_snapshot(db, batches, notify=send, now=None):
                     _, providers = candidates.setdefault(key, (row, {}))
                     providers[source] = row["url"]
             if not initialized:
-                db.execute("INSERT INTO provider_baseline VALUES(?,?)", (source, movie))
-                print(f"Saved first complete {source} schedule for {movie} without sending old shows.")
+                db.execute("INSERT INTO provider_baseline VALUES(?,?)", (scope, movie))
+                print(f"Saved first complete {scope} schedule for {movie} without sending old shows.")
     for (key,) in db.execute("SELECT id FROM provider_seen"):
         candidates.pop(key, None)
     if not candidates:

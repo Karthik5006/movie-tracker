@@ -27,6 +27,10 @@ def label_key(label):
 def screening_key(row):
     at = datetime.fromisoformat(row["at"]).astimezone(IST)
     base = (row["movie"].casefold(), row["venue"], at.isoformat())
+    if row.get("session"):
+        # Two screens can start the same movie in the same minute. BookMyShow
+        # identifies them by venue and session, independently of display labels.
+        return base + ("session", str(row["session"]))
     labels = (label_key(row.get("format")), label_key(row.get("language")))
     return base + labels if any(labels) else base
 
