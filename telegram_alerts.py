@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 from bookmyshow import valid_schedule
 from district import valid_page
-from listings import CINEMAS, IST, format_order, portal_for, screening_key
+from listings import CINEMAS, IST, format_order, label_key, portal_for, screening_key
 from watch import database
 from widget import SITES, widget_url
 
@@ -53,6 +53,26 @@ def identity(row):
     return hashlib.sha256(json.dumps(screening_key(row)).encode()).digest()[:16]
 
 
+def link_widget_history(db, key, row, seen):
+    """Match the two overlapping venues across BMS feeds without guessing formats.
+
+    Widgets omit session IDs and sometimes shorten a format. Match each already
+    seen performance once by time and language, keeping simultaneous shows distinct.
+    """
+    if row["venue"] not in SITES or portal_for(row["url"]) != "BookMyShow":
+        return seen
+    city = int(bool(row.get("session")))
+    slot = json.dumps((row["movie"], row["venue"], row["at"], label_key(row.get("language"))))
+    if not seen:
+        counts = dict(db.execute("SELECT city, COUNT(*) FROM bms_overlap WHERE slot=? GROUP BY city",
+                                 (slot,)))
+        if counts.get(city, 0) >= counts.get(1-city, 0):
+            return False
+        db.execute("INSERT OR IGNORE INTO provider_seen VALUES(?,?)", (key, row["at"][:10]))
+    db.execute("INSERT OR IGNORE INTO bms_overlap VALUES(?,?,?)", (key, slot, city))
+    return True
+
+
 def render(groups):
     """Fit whole listings in a single message. Leave the rest eligible next run."""
     lines = ["🎬 New Hyderabad shows · IST"]
@@ -87,11 +107,14 @@ def deliver_snapshot(db, batches, notify=send, now=None):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS provider_seen (id BLOB PRIMARY KEY, day TEXT) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS provider_baseline (source TEXT, movie TEXT, PRIMARY KEY(source,movie));
+        CREATE TABLE IF NOT EXISTS bms_overlap (id BLOB PRIMARY KEY, slot TEXT, city INTEGER) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS provider_delivery (id INTEGER PRIMARY KEY, sent_at TEXT);
     """)
     candidates = {}
     with db:
         db.execute("DELETE FROM provider_seen WHERE day < ?", (now.date().isoformat(),))
+        db.execute("DELETE FROM bms_overlap WHERE id NOT IN (SELECT id FROM provider_seen)")
+        seen = {key for (key,) in db.execute("SELECT id FROM provider_seen")}
         for batch in batches:
             source, movie = batch["source"], batch["movie"]
             if source not in {"BookMyShow", "District"}:
@@ -113,14 +136,18 @@ def deliver_snapshot(db, batches, notify=send, now=None):
                 key = identity(row)
                 if not initialized:
                     db.execute("INSERT OR IGNORE INTO provider_seen VALUES(?,?)", (key, at.date().isoformat()))
+                    seen.add(key)
+                if key in seen:
+                    link_widget_history(db, key, row, seen=True)
                 else:
                     _, providers = candidates.setdefault(key, (row, {}))
                     providers[source] = row["url"]
             if not initialized:
                 db.execute("INSERT INTO provider_baseline VALUES(?,?)", (scope, movie))
                 print(f"Saved first complete {scope} schedule for {movie} without sending old shows.")
-    for (key,) in db.execute("SELECT id FROM provider_seen"):
-        candidates.pop(key, None)
+        for key, (row, _) in list(candidates.items()):
+            if key in seen or link_widget_history(db, key, row, seen=False):
+                del candidates[key]
     if not candidates:
         return 0
     last = db.execute("SELECT sent_at FROM provider_delivery WHERE id=1").fetchone()
@@ -133,6 +160,8 @@ def deliver_snapshot(db, batches, notify=send, now=None):
     with db:
         db.executemany("INSERT INTO provider_seen VALUES(?,?)",
                        [(key, candidates[key][0]["at"][:10]) for key in keys])
+        for key in keys:
+            link_widget_history(db, key, candidates[key][0], seen=True)
         db.execute("INSERT OR REPLACE INTO provider_delivery VALUES(1,?)", (sent_at.isoformat(),))
     return len(keys)
 

@@ -9,6 +9,10 @@ on:
         description: Read the providers without changing history or sending Telegram alerts
         type: boolean
         default: false
+      city_snapshot:
+        description: Optional BookMyShow data from city_watch.py. Leave blank for a normal scan.
+        type: string
+        required: false
   push:
     branches: [main, test/direct-movie-listings]
     paths: ['*.py', 'schedule.js', 'showtimes.html', 'config.json', 'requirements.txt', '.github/workflows/date-watch.yml', 'tests/**']
@@ -34,23 +38,6 @@ jobs:
         env:
           RUN_BROWSER_TESTS: 'true'
         run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
-      - name: Check the public Hyderabad showtimes link without notifications
-        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
-        run: |
-          export CHROMIUM_PATH="$(command -v google-chrome)"
-          python - <<'PY'
-          import os
-          from playwright.sync_api import sync_playwright
-          from bookmyshow import read_day
-          url = "https://in.bookmyshow.com/movies/hyderabad/avengers-doomsday/buytickets/ET00526287/20261217?etCodes=*&language=english&refEventCode=ET00526287"
-          with sync_playwright() as p, p.chromium.launch(executable_path=os.environ["CHROMIUM_PATH"]) as b:
-              page = b.new_page(locale="en-IN", timezone_id="Asia/Kolkata", java_script_enabled=False)
-              try:
-                  found, days = read_day(page, url, "Avengers: Doomsday", "English")
-                  print(f"::notice::BookMyShow schedule link returned {len(found)} shows and {len(days)} dates.")
-              except Exception as exc:
-                  print("::warning::Direct schedule unavailable. " + str(exc).splitlines()[0][:120])
-          PY
       - name: Inspect BookMyShow and District without Telegram or repository writes
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         timeout-minutes: 12
@@ -101,15 +88,21 @@ jobs:
         id: target
         run: echo "active=$(python watch.py active)" >> "$GITHUB_OUTPUT"
       - name: Install Playwright
-        if: steps.target.outputs.active == 'true'
+        if: steps.target.outputs.active == 'true' && !inputs.city_snapshot
         run: python -m pip install -r requirements.txt
       - name: Read only BookMyShow and District
         if: steps.target.outputs.active == 'true'
         id: scan
+        env:
+          CITY_SNAPSHOT: ${{ inputs.city_snapshot }}
         shell: bash
         run: |
-          export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
+          if [[ -n "$CITY_SNAPSHOT" ]]; then
+            python -c 'import city_watch; city_watch.receive()' | tee "$RUNNER_TEMP/scan.log"
+          else
+            export CHROMIUM_PATH="$(command -v google-chrome)"
+            python -u watch.py inspect --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
+          fi
       - name: Restore Telegram history
         id: restore
         if: steps.target.outputs.active == 'true' && !inputs.inspect_only

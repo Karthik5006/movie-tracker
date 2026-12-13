@@ -169,6 +169,9 @@ def provider_batches(browser, movies, pages):
                 rows, errors = scan_city(browser, movie, pages["BookMyShow"][movie])
             except Exception as error:
                 rows, errors = [], [f"{type(error).__name__} {str(error).splitlines()[0][:180]}"]
+            if errors:
+                # Avoid duplicate listings from two feeds in the same partial scan.
+                rows = [row for row in rows if row["venue"] not in SITES]
             batches.append(dict(source="BookMyShow", scope="city", movie=movie,
                                 complete=not errors, errors=errors, rows=rows))
             if not errors:

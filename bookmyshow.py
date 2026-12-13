@@ -152,12 +152,16 @@ def scan_movie(browser, movie, url, today=None):
         # Date pages already contain all listings. Only download the HTML.
         dates.route("**/*", lambda r: r.fallback() if r.request.is_navigation_request() else r.abort())
         choices = open_movie(page, url, movie)
-        count = choices.count()
-        for index in range(count):
+        languages = choices.locator("section:first-child").all_text_contents()
+        if not languages or len(set(languages)) != choices.count():
+            raise ValueError("Cannot identify all BookMyShow languages")
+        for index, expected in enumerate(languages):
             try:
                 if index:
                     choices = open_movie(page, url, movie)
                 language, first = read_language(page, choices, index)
+                if language != expected.strip():
+                    raise ValueError("Language choices changed during scan")
                 initial, days = read_day(dates, first, movie, language)
                 base = urlsplit(first)
                 start = base.path[-8:]
@@ -168,8 +172,13 @@ def scan_movie(browser, movie, url, today=None):
                         continue
                     # Substitute only dates offered in this language's calendar.
                     link = base._replace(path=base.path[:-8] + day).geturl()
-                    found, _ = read_day(dates, link, movie, language)
-                    rows.extend(found)
+                    try:
+                        found, _ = read_day(dates, link, movie, language)
+                        rows.extend(found)
+                    except Exception as error:
+                        if str(error) in {"HTTP 403", "HTTP 429"}:
+                            raise
+                        errors.append(f"{language} {day} {str(error).splitlines()[0][:120]}")
             except Exception as error:
                 errors.append(str(error).splitlines()[0][:180])
                 if errors[-1] in {"HTTP 403", "HTTP 429"}:
