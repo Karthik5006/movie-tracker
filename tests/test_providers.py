@@ -73,17 +73,70 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.deliver(batch("District", district(2)), minutes=40), 0)
         self.assertEqual(self.deliver(batch("District", district(3)), minutes=45), 1)
 
-    def test_cooldown_and_retry_only_if_still_present(self):
+    def test_cooldown_and_failed_send_never_create_a_backlog(self):
         self.deliver(batch("BookMyShow", bms(8)))
         self.assertEqual(self.deliver(batch("BookMyShow", bms(10))), 1)
         self.assertEqual(self.deliver(batch("BookMyShow", bms(11), bms(12)), minutes=29), 0)
-        self.assertEqual(self.deliver(batch("BookMyShow", bms(11)), minutes=30), 1)
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(11)), minutes=30), 0)
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(11), bms(12), bms(13)), minutes=30), 1)
+        self.assertIn("01:00 PM", self.sent[1])
+        self.assertNotIn("11:00 AM", self.sent[1])
         self.assertNotIn("12:00 PM", self.sent[1])
         fresh = batch("BookMyShow", bms(14))
         with self.assertRaises(TimeoutError):
             deliver_snapshot(self.db, [fresh], lambda _: (_ for _ in ()).throw(TimeoutError()),
                              NOW + timedelta(hours=1))
-        self.assertEqual(self.deliver(fresh, minutes=61), 1)
+        self.assertEqual(self.deliver(fresh, minutes=91), 0)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_group_times_without_queuing_overflow(self):
+        self.deliver(batch("BookMyShow", bms(6)))
+        grouped = batch("BookMyShow", bms(7), bms(8), bms(9))
+        self.assertEqual(self.deliver(grouped), 3)
+        self.assertEqual(self.sent[0].count("Prasads"), 1)
+        self.assertIn("07:00 AM, 08:00 AM, 09:00 AM", self.sent[0])
+        many = [dict(bms(10), at=(NOW + timedelta(days=i)).isoformat()) for i in range(1, 81)]
+        bulk = batch("BookMyShow", *many)
+        count = self.deliver(bulk, minutes=30)
+        self.assertGreater(count, 0)
+        self.assertLess(count, len(many))
+        self.assertIn("omitted", self.sent[-1])
+        self.assertLess(len(self.sent[-1].encode("utf-16-le")), 8192)
+        self.assertEqual(self.deliver(bulk, minutes=60), 0)
+        self.assertEqual(self.deliver(batch("BookMyShow", *many, bms(15)), minutes=90), 1)
+
+    def test_unlisted_then_reopened_and_relabelled_are_not_new(self):
+        self.deliver(batch("BookMyShow", dict(bms(8), availability="SOLD OUT")))
+        self.deliver(batch("BookMyShow"), minutes=30)
+        self.assertEqual(self.deliver(batch("BookMyShow", dict(bms(8), availability="AVAILABLE",
+                                                               format="new spelling")), minutes=60), 0)
+        self.assertEqual(self.sent, [])
+
+    def test_gap_and_incomplete_scan_do_not_cause_catch_up(self):
+        self.deliver(batch("BookMyShow", bms(8)))
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(9), complete=False), minutes=30), 0)
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(9), bms(10)), minutes=60), 0)
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(10), bms(11)), minutes=90), 1)
+        self.assertNotIn("10:00 AM", self.sent[0])
+
+    def test_old_and_out_of_order_snapshots_cannot_publish(self):
+        self.deliver(batch("BookMyShow", bms(8)))
+        stale = dict(batch("BookMyShow", bms(10)), checked_at=NOW.isoformat())
+        self.assertEqual(self.deliver(stale, minutes=31), 0)
+        self.deliver(batch("BookMyShow", bms(8)), minutes=32)
+        stale["checked_at"] = (NOW + timedelta(minutes=18)).isoformat()
+        self.assertEqual(self.deliver(stale, minutes=35), 0)
+        self.assertEqual(self.sent, [])
+
+    def test_pre_upgrade_history_is_preserved_and_old_backlog_is_silent(self):
+        self.db.execute("CREATE TABLE provider_baseline (source TEXT, movie TEXT)")
+        self.db.execute("INSERT INTO provider_baseline VALUES ('BookMyShow', ?)", (MOVIE,))
+        backlog = batch("BookMyShow", bms(8), bms(10))
+        self.assertEqual(self.deliver(backlog), 0)
+        self.assertEqual(self.deliver(backlog, minutes=30), 0)
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(10), bms(11)), minutes=60), 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM provider_baseline").fetchone()[0], 1)
+        self.assertNotIn("10:00 AM", self.sent[0])
 
     def test_dependent_provider_failure_does_not_hide_verified_records(self):
         with patch("watch.scan_direct_widgets", return_value=([bms(9)], [])), \

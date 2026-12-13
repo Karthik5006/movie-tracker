@@ -70,6 +70,7 @@ def unpack(payload, movies, now):
         if not rows:
             raise ValueError("Empty city schedule")
         batches.append(dict(source="BookMyShow", scope="city", movie=movie, rows=rows,
+                            checked_at=datetime.fromtimestamp(checked, IST).isoformat(),
                             complete=True, errors=[]))
     if not batches:
         raise ValueError("No verified BookMyShow movie")

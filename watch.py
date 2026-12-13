@@ -239,7 +239,10 @@ def main():
                 shows, status = scan(browser, movies, pages, args.require_matches, True)
                 partial = bool(status)
             else:
+                checked_at = datetime.now(IST).isoformat()
                 batches = provider_batches(browser, movies, pages)
+                for batch in batches:
+                    batch["checked_at"] = checked_at
                 if args.snapshot:
                     args.snapshot.write_text(json.dumps(batches))
                 shows = [r for batch in batches for r in batch["rows"]]

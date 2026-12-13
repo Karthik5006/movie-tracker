@@ -1,9 +1,9 @@
 """One Telegram digest of newly listed shows from verified providers."""
+import argparse
 import hashlib
 import json
 import os
 import re
-import sys
 from html import escape
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 from bookmyshow import valid_schedule
 from district import valid_page
-from listings import CINEMAS, IST, format_order, label_key, portal_for, screening_key
+from listings import CINEMAS, IST, format_order, normalized_title, portal_for, screening_key
 from watch import database
 from widget import SITES, widget_url
 
@@ -53,125 +53,138 @@ def identity(row):
     return hashlib.sha256(json.dumps(screening_key(row)).encode()).digest()[:16]
 
 
-def link_widget_history(db, key, row, seen):
-    """Match the two overlapping venues across BMS feeds without guessing formats.
-
-    Widgets omit session IDs and sometimes shorten a format. Match each already
-    seen performance once by time and language, keeping simultaneous shows distinct.
-    """
-    if row["venue"] not in SITES or portal_for(row["url"]) != "BookMyShow":
-        return seen
-    city = int(bool(row.get("session")))
-    slot = json.dumps((row["movie"], row["venue"], row["at"], label_key(row.get("language"))))
-    if not seen:
-        counts = dict(db.execute("SELECT city, COUNT(*) FROM bms_overlap WHERE slot=? GROUP BY city",
-                                 (slot,)))
-        if counts.get(city, 0) >= counts.get(1-city, 0):
-            return False
-        db.execute("INSERT OR IGNORE INTO provider_seen VALUES(?,?)", (key, row["at"][:10]))
-    db.execute("INSERT OR IGNORE INTO bms_overlap VALUES(?,?,?)", (key, slot, city))
-    return True
+def time_slot(row):
+    """Match the same start across feeds even if labels or session IDs change."""
+    name = CINEMAS.get(row["venue"]) or row["cinema"]
+    cinema = normalized_title(name).removesuffix(" hyderabad")
+    at = datetime.fromisoformat(row["at"]).astimezone(IST)
+    slot = (row["movie"].casefold(), cinema, at.isoformat())
+    return hashlib.sha256(json.dumps(slot).encode()).digest()[:16]
 
 
 def render(groups):
-    """Fit whole listings in a single message. Leave the rest eligible next run."""
-    lines = ["🎬 New Hyderabad shows · IST"]
-    included = []
-    last = None
+    """Share one heading and booking link across times on the same date."""
+    blocks = {}
     for key, (row, sources) in sorted(groups.items(), key=lambda pair: format_order(pair[1][0])):
         heading = (row.get("format") or "Format unlisted", row.get("language") or "Language unlisted")
         at = datetime.fromisoformat(row["at"]).astimezone(IST)
         cinema = CINEMAS.get(row["venue"]) or row["cinema"]
-        entry = []
-        if heading != last:
-            entry.append("\n<b>" + escape(" · ".join(heading)) + "</b>")
-        links = " · ".join(f'<a href="{escape(url)}">{source}</a>' for source, url in sorted(sources.items()))
         screen = row.get("screen")
         detail = f" · {escape(screen)}" if screen and screen.casefold() != heading[0].casefold() else ""
-        entry.append(f"{escape(row['movie'])} · {escape(cinema)}{detail}\n{at:%d %b, %I:%M %p} · {links}")
+        links = " · ".join(f'<a href="{escape(url)}">{source}</a>' for source, url in sorted(sources.items()))
+        title = f"{escape(row['movie'])} · {escape(cinema)}{detail}\n{at:%d %b}"
+        blocks.setdefault((heading, title, links), []).append((key, at.strftime("%I:%M %p")))
+
+    lines = ["🎬 New Hyderabad shows · IST"]
+    included, last = [], None
+    for (heading, title, links), entries in blocks.items():
+        prefix = [] if heading == last else ["\n<b>" + escape(" · ".join(heading)) + "</b>"]
+        times = ", ".join(clock for _, clock in entries)
+        entry = prefix + [f"{title} · {times} · {links}"]
         if len("\n".join(lines + entry).encode("utf-16-le")) > 7900:
-            break
+            continue
         lines.extend(entry)
-        included.append(key)
+        included.extend(key for key, _ in entries)
         last = heading
-    if not included:
-        raise ValueError("No listing fits in a Telegram message")
     if len(included) < len(groups):
-        lines.append(f"\n{len(groups)-len(included)} more listings to recheck next scan.")
+        lines.append(f"\n{len(groups)-len(included)} additional shows omitted for space.")
     return "\n".join(lines), included
 
 
+def observe_batch(db, batch, now, seen, counts):
+    """Record every observation, including listings we cannot send this run."""
+    source, movie = batch["source"], batch["movie"]
+    if source not in {"BookMyShow", "District"}:
+        raise ValueError("Unknown provider")
+    scope = "BookMyShow/city" if source == "BookMyShow" and batch.get("scope") == "city" else source
+    checked = datetime.fromisoformat(batch["checked_at"]) if "checked_at" in batch else now
+    previous = db.execute("SELECT checked FROM alert_checks WHERE source=? AND movie=?",
+                          (scope, movie)).fetchone()
+    if previous and checked.timestamp() < previous[0]:
+        return {}
+    if not timedelta(minutes=-1) <= now - checked <= timedelta(minutes=30):
+        return {}
+
+    # A first scan, a partial read or a long gap cannot date an addition reliably.
+    fresh = batch["complete"] and previous and checked.timestamp() - previous[0] <= 45 * 60
+    if batch["complete"]:
+        db.execute("INSERT OR REPLACE INTO alert_checks VALUES(?,?,?)",
+                   (scope, movie, checked.timestamp()))
+        if not fresh:
+            print(f"Saved current {scope} schedule for {movie} silently.")
+
+    slots = {}
+    for row in batch["rows"]:
+        check_source(source, row)
+        if row["movie"] != movie:
+            raise ValueError("Movie mismatch")
+        if datetime.fromisoformat(row["at"]) > now:
+            slots.setdefault(time_slot(row), {})[identity(row)] = row
+
+    candidates = {}
+    for slot, listings in slots.items():
+        day = next(iter(listings.values()))["at"][:10]
+        # A replacement ID or another provider reporting the same time is not
+        # an addition. A second simultaneous performance increases the count.
+        growth = len(listings) - counts.get(slot, 0)
+        if growth > 0:
+            counts[slot] = len(listings)
+            db.execute("INSERT OR REPLACE INTO alert_slots VALUES(?,?,?)", (slot, day, len(listings)))
+        for key, row in listings.items():
+            if key in seen:
+                continue
+            seen.add(key)
+            db.execute("INSERT INTO provider_seen VALUES(?,?)", (key, day))
+            if fresh and growth > 0:
+                candidates[key] = (row, {source: row["url"]})
+                growth -= 1
+    return candidates
+
+
 def deliver_snapshot(db, batches, notify=send, now=None):
-    simulated_time = now
     now = now or datetime.now(IST)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS provider_seen (id BLOB PRIMARY KEY, day TEXT) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS provider_baseline (source TEXT, movie TEXT, PRIMARY KEY(source,movie));
-        CREATE TABLE IF NOT EXISTS bms_overlap (id BLOB PRIMARY KEY, slot TEXT, city INTEGER) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS alert_slots (id BLOB PRIMARY KEY, day TEXT, peak INTEGER) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS alert_checks (source TEXT, movie TEXT, checked REAL, PRIMARY KEY(source,movie));
         CREATE TABLE IF NOT EXISTS provider_delivery (id INTEGER PRIMARY KEY, sent_at TEXT);
     """)
-    candidates = {}
     with db:
-        db.execute("DELETE FROM provider_seen WHERE day < ?", (now.date().isoformat(),))
-        db.execute("DELETE FROM bms_overlap WHERE id NOT IN (SELECT id FROM provider_seen)")
+        today = now.date().isoformat()
+        db.execute("DELETE FROM provider_seen WHERE day < ?", (today,))
+        db.execute("DELETE FROM alert_slots WHERE day < ?", (today,))
         seen = {key for (key,) in db.execute("SELECT id FROM provider_seen")}
+        counts = dict(db.execute("SELECT id, peak FROM alert_slots"))
+        candidates = {}
         for batch in batches:
-            source, movie = batch["source"], batch["movie"]
-            if source not in {"BookMyShow", "District"}:
-                raise ValueError("Unknown provider")
-            # Existing widget history covers two cinemas only. Baseline the expanded
-            # schedule separately so the first city scan never announces old shows.
-            scope = "BookMyShow/city" if source == "BookMyShow" and batch.get("scope") == "city" else source
-            initialized = db.execute("SELECT 1 FROM provider_baseline WHERE source=? AND movie=?",
-                                     (scope, movie)).fetchone()
-            if not initialized and not batch["complete"]:
-                continue
-            for row in batch["rows"]:
-                check_source(source, row)
-                if row["movie"] != movie:
-                    raise ValueError("Movie mismatch")
-                at = datetime.fromisoformat(row["at"]).astimezone(IST)
-                if at <= now:
-                    continue
-                key = identity(row)
-                if not initialized:
-                    db.execute("INSERT OR IGNORE INTO provider_seen VALUES(?,?)", (key, at.date().isoformat()))
-                    seen.add(key)
-                if key in seen:
-                    link_widget_history(db, key, row, seen=True)
-                else:
-                    _, providers = candidates.setdefault(key, (row, {}))
-                    providers[source] = row["url"]
-            if not initialized:
-                db.execute("INSERT INTO provider_baseline VALUES(?,?)", (scope, movie))
-                print(f"Saved first complete {scope} schedule for {movie} without sending old shows.")
-        for key, (row, _) in list(candidates.items()):
-            if key in seen or link_widget_history(db, key, row, seen=False):
-                del candidates[key]
-    if not candidates:
-        return 0
-    last = db.execute("SELECT sent_at FROM provider_delivery WHERE id=1").fetchone()
-    if last and now - datetime.fromisoformat(last[0]) < timedelta(minutes=30):
-        print("Telegram cooldown active. Recheck pending listings next scan.")
-        return 0
-    message, keys = render(candidates)
+            candidates.update(observe_batch(db, batch, now, seen, counts))
+        if not candidates:
+            return 0
+        last = db.execute("SELECT sent_at FROM provider_delivery WHERE id=1").fetchone()
+        if last and now - datetime.fromisoformat(last[0]) < timedelta(minutes=30):
+            print(f"Cooldown active. Recorded {len(candidates)} additions without queuing them.")
+            return 0
+        message, keys = render(candidates)
+        db.execute("INSERT OR REPLACE INTO provider_delivery VALUES(1,?)", (now.isoformat(),))
     notify(message)
-    sent_at = simulated_time or datetime.now(IST)
-    with db:
-        db.executemany("INSERT INTO provider_seen VALUES(?,?)",
-                       [(key, candidates[key][0]["at"][:10]) for key in keys])
-        for key in keys:
-            link_widget_history(db, key, candidates[key][0], seen=True)
-        db.execute("INSERT OR REPLACE INTO provider_delivery VALUES(1,?)", (sent_at.isoformat(),))
     return len(keys)
 
 
-if __name__ == "__main__":
-    if not all(os.environ.get(name, "").strip() for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")):
-        sys.exit("Missing Telegram configuration. Delivery skipped.")
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--prepare", type=Path, help="Stage one digest until history is saved")
+    args = parser.parse_args()
     db = database(Path(os.environ.get("STATE_DIR", "data")) / "watch.sqlite3")
     try:
-        count = deliver_snapshot(db, json.loads(Path(sys.argv[1]).read_text()))
-        print(f"Telegram accepted one alert for {count} new shows." if count else "No Telegram alert sent.")
+        if args.prepare:
+            args.prepare.unlink(missing_ok=True)
+        count = deliver_snapshot(db, json.loads(args.snapshot.read_text()),
+                                 args.prepare.write_text if args.prepare else send)
+        print(f"Included {count} new shows in this run's digest." if count else "No new show alert.")
     finally:
         db.close()
+
+
+if __name__ == "__main__":
+    main()

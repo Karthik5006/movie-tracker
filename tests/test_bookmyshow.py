@@ -117,6 +117,18 @@ class BookMyShowTests(unittest.TestCase):
         self.assertEqual(self.deliver(city(simultaneous, self.first), 31), 0)
         self.assertIn("Sky Dome", self.sent[0])
 
+    def test_rotated_id_and_second_provider_are_silent(self):
+        self.deliver(city(self.first))
+        renamed = card("NEWA", "A & B, Gachibowli", "200", "Laser")
+        self.assertEqual(self.deliver(city(renamed), 30), 0)
+        row = dict(city(renamed)["rows"][0], cinema="A & B: Gachibowli, Hyderabad",
+                   venue="district/a b gachibowli", session=None, format="Other label",
+                   url="https://www.district.in/movies/dune-part-three-movie-tickets-in-hyderabad-MV123")
+        district = dict(source="District", movie=MOVIE, complete=True, rows=[])
+        self.deliver(district, 30)
+        self.assertEqual(self.deliver(dict(district, rows=[row]), 60), 0)
+        self.assertEqual(self.sent, [])
+
     def test_preserve_widget_history_and_do_not_repeat_when_feeds_switch(self):
         def widget(at):
             row = dict(movie=MOVIE, venue="prasads", at=at, format=None, language="Esperanto",

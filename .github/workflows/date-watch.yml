@@ -109,19 +109,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python state_sync.py restore
-      - name: Send one format-wise Telegram digest for new listings
-        id: deliver
+      - name: Record current listings and prepare one digest
+        id: prepare
         if: steps.restore.outcome == 'success'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python telegram_alerts.py "$RUNNER_TEMP/providers.json"
-      - name: Save provider delivery history
+        run: python telegram_alerts.py "$RUNNER_TEMP/providers.json" --prepare "$RUNNER_TEMP/digest.txt"
+      - name: Save observed shows before notification
         id: save
-        if: always() && steps.restore.outcome == 'success' && steps.deliver.outcome != 'skipped'
+        if: steps.prepare.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python state_sync.py save
+      - name: Send only this run's new shows
+        id: deliver
+        if: steps.save.outcome == 'success'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [[ -s "$RUNNER_TEMP/digest.txt" ]]; then
+            python -c 'import sys, telegram_alerts; telegram_alerts.send(sys.stdin.read())' < "$RUNNER_TEMP/digest.txt"
+          fi
       - name: Save manual inspection report
         if: github.event_name == 'workflow_dispatch' && inputs.inspect_only && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@v6
