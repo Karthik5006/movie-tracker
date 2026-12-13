@@ -29,7 +29,9 @@ class CollectorTests(unittest.TestCase):
                 patch.dict(os.environ, RUNNER_TEMP=folder, CITY_SNAPSHOT=payload), \
                 patch("city_watch.datetime", wraps=datetime) as clock:
             clock.now.return_value = NOW
-            city_watch.receive()
+            with patch("builtins.print") as notice:
+                city_watch.receive()
+            self.assertIn("3 listings at 2 cinemas", str(notice.call_args))
             self.assertEqual(json.loads((Path(folder) / "providers.json").read_text()), batches)
             self.assertIn('Glow', (Path(folder) / 'Hyderabad-showtimes.html').read_text())
 
