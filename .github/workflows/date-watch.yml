@@ -35,6 +35,23 @@ jobs:
           RUN_BROWSER_TESTS: 'true'
         run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
 
+      - name: Verify public District movie links and date tabs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
+        timeout-minutes: 8
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          python - <<'PY'
+          import json,os
+          from playwright.sync_api import sync_playwright
+          from district import scan_movie
+          from pathlib import Path
+          with sync_playwright() as p,p.chromium.launch(executable_path=os.environ['CHROMIUM_PATH']) as b:
+           for movie,url in json.load(open('config.json'))['movie_pages']['District'].items():
+            try:
+             rows,errors=scan_movie(b,movie,url)
+             print(f"::notice::District {movie} {len(rows)} listings {len(set(r['venue'] for r in rows))} cinemas {len(set(r['at'][:10] for r in rows))} dates {len(errors)} errors {str(errors[:1])[:170]}", flush=True)
+            except Exception as e:print(f"::warning::District {movie} {str(e)[:220]}",flush=True)
+          PY
       - name: Check BookMyShow-hosted widgets without opening cinema sites or posting alerts
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         timeout-minutes: 7
