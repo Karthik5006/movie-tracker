@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
+from booking import availability
 from listings import IST, aliases, normalized_title, portal_for
 from widget import SITES
 
@@ -64,13 +65,13 @@ def parse_schedule(html, url, movie, language):
             if group["type"] != "venueGroup":
                 continue
             for card in group["data"]:
-                rows.extend(parse_card(card, url, movie, language, day, selected))
+                rows.extend(parse_card(card, url, movie, language, day, selected, info["eventCode"]))
     if not rows:
         raise ValueError("No verified BookMyShow cinema cards")
     return rows, days
 
 
-def parse_card(card, url, movie, language, day, selected):
+def parse_card(card, url, movie, language, day, selected, selected_event):
     data = card["additionalData"]
     code, cinema = data["venueCode"], data["venueName"].strip()
     if (card["type"] != "venue-card" or not cinema or not re.fullmatch("[A-Z0-9]+", code)
@@ -82,6 +83,7 @@ def parse_card(card, url, movie, language, day, selected):
         if not title.casefold().startswith(language.casefold() + " ") or not section["showtimes"]:
             raise ValueError(f"Unverified format at {cinema}")
         fmt = title[len(language):].strip()
+        event = (section.get("additionalData") or {}).get("eventCode") or selected_event
         for slot in section["showtimes"]:
             show = slot["additionalData"]
             at = datetime.strptime(show["showDateTime"], "%Y%m%d%H%M").replace(tzinfo=IST)
@@ -91,7 +93,7 @@ def parse_card(card, url, movie, language, day, selected):
             screen = " ".join((slot.get("screenAttr") or "").split())
             yield dict(movie=movie, venue=venue_id(code), cinema=cinema, at=at.isoformat(),
                        format=fmt, screen=screen or None, language=language, url=url,
-                       session=show["sessionId"])
+                       session=show["sessionId"], event=event, availability=availability(slot))
 
 
 def open_movie(page, url, movie):

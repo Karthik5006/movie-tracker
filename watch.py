@@ -7,6 +7,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from booking import direct_link, seat_label
 from bookmyshow import scan_movie as scan_city
 from district import scan_movie
 from listings import CINEMAS, INDEXES, format_order, portal_for, scan_source, screening_key
@@ -202,7 +203,7 @@ def write_report(path, shows, checked, partial=False):
         at = datetime.fromisoformat(row["at"]).astimezone(IST)
         if at > checked and portal_for(row["url"]):
             unique.setdefault(screening_key(row), {
-                **row, "cinema": CINEMAS.get(row["venue"]) or row["cinema"],
+                **row, "url": direct_link(row), "seats": seat_label(row), "cinema": CINEMAS.get(row["venue"]) or row["cinema"],
                 "source": portal_for(row["url"]), "day": at.date().isoformat(),
                 "time": at.strftime("%I:%M %p").lstrip("0"), "at": at.isoformat(),
             })

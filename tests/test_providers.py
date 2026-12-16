@@ -18,12 +18,13 @@ def batch(provider, *rows, complete=True):
 
 def bms(hour):
     return dict(movie=MOVIE, venue="prasads", url=widget_url(SITES["prasads"]),
-                format="Dynamic HDR", language="English", at=NOW.replace(day=2, hour=hour).isoformat())
+                event="ET123", session=str(hour), format="Dynamic HDR", language="English", at=NOW.replace(day=2, hour=hour).isoformat())
 
 
 def district(hour):
     cards = [dict(cinema="A & B Cinema, Hyderabad", times=[
-        dict(clock=f"{hour:02d}:00 PM", format="4D", detail="Laser")])]
+        dict(clock=f"{hour:02d}:00 PM", format="4D", detail="Laser",
+             booking_url=f"https://www.district.in/movies/seat-layout/fmt?encsessionid=ab-{hour}&type=MOVIES&contentid=207332")])]
     return parse_cards(cards, MOVIE, date(2099, 1, 2), DISTRICT, "తెలుగు")[0]
 
 
@@ -73,28 +74,30 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.deliver(batch("District", district(2)), minutes=40), 0)
         self.assertEqual(self.deliver(batch("District", district(3)), minutes=45), 1)
 
-    def test_cooldown_and_failed_send_never_create_a_backlog(self):
+    def test_immediate_alerts_and_failed_send_never_create_a_backlog(self):
         self.deliver(batch("BookMyShow", bms(8)))
         self.assertEqual(self.deliver(batch("BookMyShow", bms(10))), 1)
-        self.assertEqual(self.deliver(batch("BookMyShow", bms(11), bms(12)), minutes=29), 0)
+        self.assertEqual(self.deliver(batch("BookMyShow", bms(11), bms(12)), minutes=5), 2)
         self.assertEqual(self.deliver(batch("BookMyShow", bms(11)), minutes=30), 0)
         self.assertEqual(self.deliver(batch("BookMyShow", bms(11), bms(12), bms(13)), minutes=30), 1)
-        self.assertIn("01:00 PM", self.sent[1])
-        self.assertNotIn("11:00 AM", self.sent[1])
-        self.assertNotIn("12:00 PM", self.sent[1])
+        self.assertIn("01:00 PM", self.sent[2])
+        self.assertNotIn("11:00 AM", self.sent[2])
+        self.assertNotIn("12:00 PM", self.sent[2])
         fresh = batch("BookMyShow", bms(14))
         with self.assertRaises(TimeoutError):
             deliver_snapshot(self.db, [fresh], lambda _: (_ for _ in ()).throw(TimeoutError()),
                              NOW + timedelta(hours=1))
         self.assertEqual(self.deliver(fresh, minutes=91), 0)
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self.sent), 3)
 
     def test_group_times_without_queuing_overflow(self):
         self.deliver(batch("BookMyShow", bms(6)))
         grouped = batch("BookMyShow", bms(7), bms(8), bms(9))
         self.assertEqual(self.deliver(grouped), 3)
         self.assertEqual(self.sent[0].count("Prasads"), 1)
-        self.assertIn("07:00 AM, 08:00 AM, 09:00 AM", self.sent[0])
+        for hour in (7, 8, 9):
+            self.assertIn(f'{hour:02}:00 AM · <a href="https://in.bookmyshow.com/movies/hyd/seat-layout/ET123/PRHN/{hour}/20990102"', self.sent[0])
+        self.assertNotIn("iframe", self.sent[0])
         many = [dict(bms(10), at=(NOW + timedelta(days=i)).isoformat()) for i in range(1, 81)]
         bulk = batch("BookMyShow", *many)
         count = self.deliver(bulk, minutes=30)

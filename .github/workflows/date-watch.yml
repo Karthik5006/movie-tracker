@@ -2,7 +2,7 @@ name: Movie title alerts
 
 on:
   schedule:
-    - cron: '17,47 * * * *'
+    - cron: '2-59/5 * * * *'
   workflow_dispatch:
     inputs:
       inspect_only:
@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       city_snapshot:
-        description: Optional BookMyShow data from city_watch.py. Leave blank for a normal scan.
+        description: Optional BookMyShow or District data from city_watch.py. Leave blank for a normal scan.
         type: string
         required: false
   push:
@@ -112,7 +112,15 @@ jobs:
       - name: Record current listings and prepare one digest
         id: prepare
         if: steps.restore.outcome == 'success'
-        run: python telegram_alerts.py "$RUNNER_TEMP/providers.json" --prepare "$RUNNER_TEMP/digest.txt"
+        env:
+          FROM_COLLECTOR: ${{ inputs.city_snapshot != '' }}
+        run: |
+          flags=()
+          if [[ "$FROM_COLLECTOR" != true ]]; then
+            export CHROMIUM_PATH="$(command -v google-chrome)"
+            flags+=(--check-seats)
+          fi
+          python telegram_alerts.py "$RUNNER_TEMP/providers.json" --prepare "$RUNNER_TEMP/digest.txt" "${flags[@]}"
       - name: Save observed shows before notification
         id: save
         if: steps.prepare.outcome == 'success'

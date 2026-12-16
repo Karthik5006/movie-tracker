@@ -10,9 +10,11 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from booking import direct_link, seat_label
 from bookmyshow import valid_schedule
 from district import valid_page
 from listings import CINEMAS, IST, format_order, normalized_title, portal_for, screening_key
+from seats import check_new
 from watch import database
 from widget import SITES, widget_url
 
@@ -63,7 +65,7 @@ def time_slot(row):
 
 
 def render(groups):
-    """Share one heading and booking link across times on the same date."""
+    """Share headings but keep each performance linked to its own seats."""
     blocks = {}
     for key, (row, sources) in sorted(groups.items(), key=lambda pair: format_order(pair[1][0])):
         heading = (row.get("format") or "Format unlisted", row.get("language") or "Language unlisted")
@@ -73,19 +75,22 @@ def render(groups):
         detail = f" · {escape(screen)}" if screen and screen.casefold() != heading[0].casefold() else ""
         links = " · ".join(f'<a href="{escape(url)}">{source}</a>' for source, url in sorted(sources.items()))
         title = f"{escape(row['movie'])} · {escape(cinema)}{detail}\n{at:%d %b}"
-        blocks.setdefault((heading, title, links), []).append((key, at.strftime("%I:%M %p")))
+        line = f"{at:%I:%M %p} · {links} · {escape(seat_label(row))}"
+        blocks.setdefault((heading, title), []).append((key, line))
 
     lines = ["🎬 New Hyderabad shows · IST"]
     included, last = [], None
-    for (heading, title, links), entries in blocks.items():
+    for (heading, title), entries in blocks.items():
         prefix = [] if heading == last else ["\n<b>" + escape(" · ".join(heading)) + "</b>"]
-        times = ", ".join(clock for _, clock in entries)
-        entry = prefix + [f"{title} · {times} · {links}"]
-        if len("\n".join(lines + entry).encode("utf-16-le")) > 7900:
-            continue
-        lines.extend(entry)
-        included.extend(key for key, _ in entries)
-        last = heading
+        prefix.append(title)
+        for key, line in entries:
+            entry = prefix + [line]
+            if len("\n".join(lines + entry).encode("utf-16-le")) > 7900:
+                continue
+            lines.extend(entry)
+            included.append(key)
+            last = heading
+            prefix = []
     if len(included) < len(groups):
         lines.append(f"\n{len(groups)-len(included)} additional shows omitted for space.")
     return "\n".join(lines), included
@@ -136,18 +141,30 @@ def observe_batch(db, batch, now, seen, counts):
             seen.add(key)
             db.execute("INSERT INTO provider_seen VALUES(?,?)", (key, day))
             if fresh and growth > 0:
-                candidates[key] = (row, {source: row["url"]})
                 growth -= 1
+                link = direct_link(row)
+                if link and bookable(row):
+                    candidates[key] = (row, {source: link})
     return candidates
 
 
-def deliver_snapshot(db, batches, notify=send, now=None):
+def bookable(row):
+    return (row.get("availability") != "SOLD OUT" and row.get("available_seats") != 0
+            and not row.get("disabled"))
+
+
+def check_layouts(rows):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p, p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH")) as browser:
+        check_new(browser, rows)
+
+
+def deliver_snapshot(db, batches, notify=send, now=None, inspect_seats=None):
     now = now or datetime.now(IST)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS provider_seen (id BLOB PRIMARY KEY, day TEXT) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS alert_slots (id BLOB PRIMARY KEY, day TEXT, peak INTEGER) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS alert_checks (source TEXT, movie TEXT, checked REAL, PRIMARY KEY(source,movie));
-        CREATE TABLE IF NOT EXISTS provider_delivery (id INTEGER PRIMARY KEY, sent_at TEXT);
     """)
     with db:
         today = now.date().isoformat()
@@ -160,12 +177,14 @@ def deliver_snapshot(db, batches, notify=send, now=None):
             candidates.update(observe_batch(db, batch, now, seen, counts))
         if not candidates:
             return 0
-        last = db.execute("SELECT sent_at FROM provider_delivery WHERE id=1").fetchone()
-        if last and now - datetime.fromisoformat(last[0]) < timedelta(minutes=30):
-            print(f"Cooldown active. Recorded {len(candidates)} additions without queuing them.")
+        to_check = [row for row, links in candidates.values()
+                    if "BookMyShow" in links and row.get("available_seats") is None]
+        if inspect_seats and to_check:
+            inspect_seats(to_check)
+            candidates = {k: pair for k, pair in candidates.items() if bookable(pair[0])}
+        if not candidates:
             return 0
         message, keys = render(candidates)
-        db.execute("INSERT OR REPLACE INTO provider_delivery VALUES(1,?)", (now.isoformat(),))
     notify(message)
     return len(keys)
 
@@ -174,13 +193,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--prepare", type=Path, help="Stage one digest until history is saved")
+    parser.add_argument("--check-seats", action="store_true", help="Read new BookMyShow seat grids")
     args = parser.parse_args()
     db = database(Path(os.environ.get("STATE_DIR", "data")) / "watch.sqlite3")
     try:
         if args.prepare:
             args.prepare.unlink(missing_ok=True)
         count = deliver_snapshot(db, json.loads(args.snapshot.read_text()),
-                                 args.prepare.write_text if args.prepare else send)
+                                 args.prepare.write_text if args.prepare else send,
+                                 inspect_seats=check_layouts if args.check_seats else None)
         print(f"Included {count} new shows in this run's digest." if count else "No new show alert.")
     finally:
         db.close()

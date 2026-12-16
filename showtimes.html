@@ -111,10 +111,7 @@ function render() {
         const row = group[0], card = add($('results'),'article');
         const film = add(card,'div');
         add(film,'b',row.movie);
-        const link = add(add(film,'small'),'a',row.cinema);
-        link.href = row.url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
+        add(film,'small',row.cinema);
         const format = add(card,'div'); card.prepend(format);
         add(format,'b',label('format',row.format),row.format ? '' : 'missing');
         if (row.screen && row.screen.toLowerCase() !== (row.format || '').toLowerCase())
@@ -122,7 +119,14 @@ function render() {
         add(format,'small',row.language || 'Language not listed');
         const day = add(card,'div'); add(day,'b',dayName(row.day)); add(day,'small',row.source);
         const times = add(card,'div','','times');
-        for (const entry of group) add(times,'span',entry.time,'time').title = entry.title || entry.movie;
+        for (const entry of group) {
+            const time = add(times,entry.url ? 'a' : 'span',entry.time + ' · ' + entry.seats,'time');
+            if (entry.url) {
+                time.href = entry.url;
+                time.target = '_blank';
+                time.rel = 'noopener noreferrer';
+            }
+        }
     }
 }
 $('order').onchange = render;

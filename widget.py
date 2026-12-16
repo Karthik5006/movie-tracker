@@ -24,6 +24,44 @@ EXTRACT = """els => els.map(el => ({
 }))"""
 
 
+# The public time buttons use window.open instead of anchors. Read the target
+# synchronously without opening popups or making requests to the booking page.
+TARGETS = """(els, titles) => {
+    const open = window.open;
+    let href;
+    try {
+        window.open = url => { href = url; return null; };
+        return els.map(el => {
+            const title = el.querySelector('[class*="__VenueTitle-"]')?.textContent.trim();
+            if (!titles.includes(title)) return [];
+            return [...el.querySelectorAll('div[class*="__Pills-"]')].map(button => {
+                href = null;
+                button.click();
+                return href;
+            });
+        });
+    } finally { window.open = open; }
+}"""
+
+
+def add_targets(locator, groups, movie_specs, site, day):
+    titles = [g["title"] for g in groups if g["title"] and any(
+        matching_title(g["title"], movie, family) for movie, family in movie_specs)]
+    targets = locator.evaluate_all(TARGETS, titles)
+    for group, links in zip(groups, targets, strict=True):
+        if group["title"] not in titles:
+            continue
+        if len(links) != len(group["times"]):
+            raise ValueError("Widget showtimes changed during inspection")
+        group["targets"] = []
+        for link in links:
+            match = re.fullmatch(r"https://in[.]bookmyshow[.]com/movies/(?:hyd|hyderabad)?/"
+                                 r"seat-layout/(ET[0-9]+)/([A-Z0-9]+)/([0-9]+)/([0-9]{8})", (link or "").partition("?")[0])
+            if not match or match[2] != site["venue"] or match[4] != day.strftime("%Y%m%d"):
+                raise ValueError("Unverified BookMyShow booking target")
+            group["targets"].append(dict(event=match[1], session=match[3]))
+
+
 def normalized_title(title):
     return " ".join(re.findall(r"\w+", title.casefold()))
 
@@ -61,14 +99,15 @@ def parse_groups(groups, movie, target, family=False):
         title, times = group.get("title"), group.get("times")
         if not title or not isinstance(times, list) or not times:
             raise ValueError("Incomplete movie group; schedule remains unverified")
-        for clock in times:
+        for index, clock in enumerate(times):
             try:
                 stamp = datetime.strptime(target.isoformat()+" "+clock, "%Y-%m-%d %I:%M %p")
             except (ValueError, TypeError):
                 raise ValueError("Unrecognized showtime; schedule remains unverified") from None
             if matching_title(title, movie, family=family):
-                rows.append({"title": title, "at": stamp.replace(tzinfo=IST).isoformat()})
-    return sorted({(r["title"], r["at"]): r for r in rows}.values(), key=lambda r: r["at"])
+                details = group["targets"][index] if "targets" in group else {}
+                rows.append({"title": title, "at": stamp.replace(tzinfo=IST).isoformat(), **details})
+    return sorted({(r["title"], r["at"], r.get("session")): r for r in rows}.values(), key=lambda r: r["at"])
 
 
 def widget_url(site):
@@ -208,6 +247,8 @@ def _scan_catalog(browser, site, movie_specs, target=None, today=None, standalon
                 if frame.locator('select[name="date"]').input_value() != day.strftime("%Y%m%d"):
                     raise ValueError("Widget changed the selected date")
                 raw_groups = frame.locator(GROUPS).evaluate_all(EXTRACT)
+                if standalone:
+                    add_targets(frame.locator(GROUPS), raw_groups, movie_specs, site, day)
                 groups = raw_groups
                 all_unrelated_finished = False
                 if timed_out:

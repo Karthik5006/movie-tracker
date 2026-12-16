@@ -1,26 +1,73 @@
 """Read the public Hyderabad date tabs and cinema cards on District movie pages."""
+import json
 import re
 from datetime import date, datetime
 from urllib.parse import parse_qs, urlsplit
 
+from booking import direct_link, STATUSES
 from listings import IST, normalized_title, venue_id
 
 TABS = 'a[class*="__cinemaDates"][href*="fromdate="]'
 CARDS = 'li[class*="__movieSessions"]'
-READ = """els => els.filter(el=>el.getClientRects().length).map(el=>({
-    cinema: el.querySelector('[class*="__titleFlex"] a')?.innerText.trim(),
-    times: [...el.querySelectorAll('li[class*="__timeblock"]')].map(t=>({
-        clock: t.innerText.trim().split('\\n')[0],
-        format: t.querySelector('[class*="__premiumLabel"]')?.innerText.trim(),
-        detail: t.querySelector('[class*="__sessionInfo"]')?.innerText.trim()
-    }))
-}))"""
 
 
 def valid_page(url):
     parsed = urlsplit(url)
     return bool(parsed.scheme == "https" and parsed.netloc == "www.district.in"
             and re.fullmatch(r"/movies/[a-z0-9-]+-movie-tickets-in-hyderabad-MV[0-9]+", parsed.path))
+
+
+def public_sessions(state, movie, day, url):
+    """Use only the schedule embedded in the public page for this date and format."""
+    fmt = parse_qs(urlsplit(url).query)["frmtid"][0].lower()
+    content = urlsplit(url).path.rpartition("-MV")[2]
+    pages = state["props"]["pageProps"]["data"]["serverState"]["movieSessions"]
+    listing = pages.get(fmt + day.isoformat()) or pages[fmt]
+    info = listing["meta"]["movie"]
+    if (str(info["content_id"]) != content or normalized_title(info["name"]) != normalized_title(movie)
+            or listing["searchDate"] not in ("", day.isoformat()) or listing["entityCode"].lower() != fmt):
+        raise ValueError("Unexpected District schedule")
+    cards = []
+    for area in ("nearbyCinemas", "farCinemas"):
+        for cinema in listing["pageData"].get(area) or []:
+            times = []
+            for slot in cinema["sessions"]:
+                at = datetime.fromisoformat(slot["showTimeISO"])
+                if (at.date() != day or at.utcoffset() != IST.utcoffset(at)
+                        or slot["cid"] != cinema["id"] or slot["fid"].lower() != fmt
+                        or at.strftime("%I:%M %p") != slot["showTimeText"]):
+                    raise ValueError("District session mismatch")
+                times.append(dict(clock=slot["showTimeText"], format=slot.get("scrnFmt"),
+                                  detail=slot.get("premiumLabel"), language=slot.get("lang"),
+                                  screen=slot.get("audi"), **session_details(slot, url, day)))
+            if times:
+                cards.append(dict(cinema=cinema["cinemaInfo"]["name"], times=times))
+    return cards
+
+
+def booking_link(url, day, session):
+    fmt = parse_qs(urlsplit(url).query)["frmtid"][0].lower()
+    content = urlsplit(url).path.rpartition("-MV")[2]
+    return (f"https://www.district.in/movies/seat-layout/{fmt}?encsessionid={session}"
+            f"&fromdate={day}&freeseating=false&fromsessions=true&type=MOVIES&contentid={content}")
+
+
+def session_details(slot, url, day):
+    session = slot["encSessionId"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", session) or slot.get("sType") != 0:
+        return {}
+    link = booking_link(url, day, session)
+    status = (slot.get("seatStatus") or "").upper()
+    result = dict(booking_url=link, session=session, disabled=slot.get("disableClick") is True,
+                  availability=status if status in STATUSES else None)
+    count, total = slot.get("avail"), slot.get("total")
+    areas = slot.get("areas")
+    if (type(count) is int and type(total) is int and 0 <= count <= total and total > 0 and areas
+            and all(type(a.get("sAvail")) is int and type(a.get("sTotal")) is int
+                    and 0 <= a["sAvail"] <= a["sTotal"] for a in areas)
+            and count == sum(a["sAvail"] for a in areas) and total == sum(a["sTotal"] for a in areas)):
+        result.update(available_seats=count, total_seats=total)
+    return result
 
 
 def parse_cards(cards, movie, day, url, language):
@@ -37,8 +84,13 @@ def parse_cards(cards, movie, day, url, language):
             at = datetime.combine(day, clock, tzinfo=IST)
             parts = [slot.get("format"), slot.get("detail")]
             fmt = " · ".join(dict.fromkeys(part for part in parts if part)) or None
-            rows.append(dict(movie=movie, venue=venue, cinema=cinema, at=at.isoformat(),
-                             format=fmt, language=language, url=url))
+            row = dict(movie=movie, venue=venue, cinema=cinema, at=at.isoformat(),
+                       format=fmt, language=slot.get("language") or language, url=url)
+            for key in ("screen", "session", "booking_url", "availability", "available_seats",
+                        "total_seats", "disabled"):
+                if key in slot:
+                    row[key] = slot[key]
+            rows.append(row)
     return rows
 
 
@@ -69,12 +121,21 @@ def read_date(page, url, movie, expected=None):
             active.append(day)
     if len(active) != 1 or (expected and active[0] != expected):
         raise ValueError("District selected date was not verified")
-    # Only attribute a language to a session when the language selector is active.
-    selected = page.locator('li[class*="__filterPill"][class*="__active"]').filter(
-        has=page.locator('[class*="__shevronDown"]'))
-    language = selected.first.inner_text().strip() if selected.count() == 1 else None
-    cards = page.locator(CARDS).evaluate_all(READ)
-    return active[0], options, parse_cards(cards, movie, active[0], options[active[0]], language)
+    state = json.loads(page.locator("script#__NEXT_DATA__").text_content())
+    day = active[0]
+    cards = public_sessions(state, movie, day, options[day])
+    rows = parse_cards(cards, movie, day, options[day], None)
+    # District exposes an anchor for only the first time. Verify the template
+    # against that public link before constructing the other session links.
+    anchor = page.locator(CARDS).locator('a[href*="/movies/seat-layout/"]').first.get_attribute("href")
+    parsed = urlsplit(anchor)
+    params = parse_qs(parsed.query)
+    if not any(direct_link(r) and urlsplit(r["booking_url"]).path == parsed.path
+               and [r.get("session")] == params.get("encsessionid")
+               and params.get("contentid") == [urlsplit(url).path.rpartition("-MV")[2]]
+               for r in rows):
+        raise ValueError("District booking link mismatch")
+    return day, options, rows
 
 
 def scan_movie(browser, movie, url, today=None):

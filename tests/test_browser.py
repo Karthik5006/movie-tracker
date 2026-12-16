@@ -174,7 +174,7 @@ class BrowserTests(unittest.TestCase):
               <select name="date"><option value="20261217">17 Dec</option></select>
               <div class="styles__ShowTimeList-test">
                 <div class="styles__VenueTitle-test">Avengers: Doomsday - English</div>
-                <div class="styles__Pills-test">08:00 PM</div>
+                <div class="styles__Pills-test" onclick="window.open('https://in.bookmyshow.com/movies//seat-layout/ET789/{urls[url]}/348/20261217?utm_source=CINEMA')">08:00 PM</div>
               </div>""")
 
         with sync_playwright() as p, p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH")) as browser:
@@ -188,5 +188,6 @@ class BrowserTests(unittest.TestCase):
             rows, errors = scan_direct_widgets(FixtureBrowser(), ["Avengers: Doomsday"], date(2026, 12, 16))
         self.assertEqual(errors, [])
         self.assertEqual(visited, list(urls))
+        self.assertEqual({(r["event"], r["session"]) for r in rows}, {("ET789", "348")})
         self.assertEqual({row["venue"] for row in rows}, {"allu", "prasads"})
         self.assertEqual(len(group_shows(rows, datetime(2026, 12, 16, tzinfo=IST))), 2)

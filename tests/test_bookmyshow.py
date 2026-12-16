@@ -16,7 +16,7 @@ NOW = datetime(2099, 12, 16, 8, tzinfo=IST)
 
 def card(code, name, session, screen):
     return dict(type="venue-card", additionalData=dict(venueCode=code, venueName=name),
-                showtimesSections=[dict(
+                showtimesSections=[dict(additionalData={"eventCode": "ET456"},
                     text=[dict(components=[dict(text="Esperanto New XL")])],
                     showtimes=[dict(title="06:30 PM", screenAttr=screen, additionalData=dict(
                         sessionId=session, showDateCode="20991217", showDateTime="209912171830"))])])
@@ -103,6 +103,7 @@ class BookMyShowTests(unittest.TestCase):
         for value in ("New XL · Esperanto", "A &amp; B", "Immersive &amp; Laser",
                       "09:15 PM", ">BookMyShow</a>"):
             self.assertIn(value, body)
+        self.assertIn("/movies/hyd/seat-layout/ET456/NEWA/101/20991217", body)
         self.assertNotIn("06:30 PM", body)
         self.assertNotIn("Hyderabad Cinema", body)
         added = card("NEWC", "Third cinema", "100", "Horizon")
@@ -131,7 +132,7 @@ class BookMyShowTests(unittest.TestCase):
 
     def test_preserve_widget_history_and_do_not_repeat_when_feeds_switch(self):
         def widget(at):
-            row = dict(movie=MOVIE, venue="prasads", at=at, format=None, language="Esperanto",
+            row = dict(movie=MOVIE, venue="prasads", at=at, event="ET123", session="44", format=None, language="Esperanto",
                        url=widget_url(SITES["prasads"]))
             return dict(source="BookMyShow", movie=MOVIE, complete=True, rows=[row])
 
