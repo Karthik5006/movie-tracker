@@ -2,15 +2,15 @@ name: Movie title alerts
 
 on:
   schedule:
-    - cron: '2-59/5 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
     inputs:
       inspect_only:
-        description: Read the providers without changing history or sending Telegram alerts
+        description: Inspect without changing history or sending Telegram alerts
         type: boolean
         default: false
       city_snapshot:
-        description: Optional BookMyShow or District data from city_watch.py. Leave blank for a normal scan.
+        description: Optional BookMyShow or District data from city_watch.py. Leave blank to check only Allu and Prasads widgets.
         type: string
         required: false
   push:
@@ -38,12 +38,12 @@ jobs:
         env:
           RUN_BROWSER_TESTS: 'true'
         run: CHROMIUM_PATH="$(command -v google-chrome)" python -m unittest discover -s tests -v
-      - name: Inspect BookMyShow and District without Telegram or repository writes
+      - name: Test BookMyShow widgets without Telegram or repository writes
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/direct-movie-listings'
         timeout-minutes: 12
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
-          python -u watch.py inspect --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html"
+          python -u watch.py inspect --bookmyshow-widgets --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html"
           python - <<'PY'
           import json, os
           from pathlib import Path
@@ -51,6 +51,8 @@ jobs:
           from watch import database
 
           batches = json.loads((Path(os.environ["RUNNER_TEMP"]) / "providers.json").read_text())
+          if not batches or any(b["source"] != "BookMyShow" or b["scope"] != "widgets" for b in batches):
+              raise RuntimeError("Expected only BookMyShow widget batches")
           db = database(":memory:")
           for _ in range(2):
               if deliver_snapshot(db, batches, lambda _: exit("Unexpected alert")):
@@ -90,7 +92,7 @@ jobs:
       - name: Install Playwright
         if: steps.target.outputs.active == 'true' && !inputs.city_snapshot
         run: python -m pip install -r requirements.txt
-      - name: Read only BookMyShow and District
+      - name: Read BookMyShow widgets or process the supplied city schedule
         if: steps.target.outputs.active == 'true'
         id: scan
         env:
@@ -101,7 +103,7 @@ jobs:
             python -c 'import city_watch; city_watch.receive()' | tee "$RUNNER_TEMP/scan.log"
           else
             export CHROMIUM_PATH="$(command -v google-chrome)"
-            python -u watch.py inspect --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
+            python -u watch.py inspect --bookmyshow-widgets --snapshot "$RUNNER_TEMP/providers.json" --report "$RUNNER_TEMP/Hyderabad-showtimes.html" | tee "$RUNNER_TEMP/scan.log"
           fi
       - name: Restore Telegram history
         id: restore
@@ -112,15 +114,7 @@ jobs:
       - name: Record current listings and prepare one digest
         id: prepare
         if: steps.restore.outcome == 'success'
-        env:
-          FROM_COLLECTOR: ${{ inputs.city_snapshot != '' }}
-        run: |
-          flags=()
-          if [[ "$FROM_COLLECTOR" != true ]]; then
-            export CHROMIUM_PATH="$(command -v google-chrome)"
-            flags+=(--check-seats)
-          fi
-          python telegram_alerts.py "$RUNNER_TEMP/providers.json" --prepare "$RUNNER_TEMP/digest.txt" "${flags[@]}"
+        run: python telegram_alerts.py "$RUNNER_TEMP/providers.json" --prepare "$RUNNER_TEMP/digest.txt"
       - name: Save observed shows before notification
         id: save
         if: steps.prepare.outcome == 'success'
@@ -148,7 +142,7 @@ jobs:
         if: always()
         run: |
           if [[ -f "$RUNNER_TEMP/scan.log" ]]; then
-            echo '### BookMyShow and District' >> "$GITHUB_STEP_SUMMARY"
+            echo '### Schedule coverage' >> "$GITHUB_STEP_SUMMARY"
             grep -E '^::(warning|notice)::' "$RUNNER_TEMP/scan.log" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Report workflow health if configured

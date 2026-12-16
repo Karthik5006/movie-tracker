@@ -161,6 +161,17 @@ def scan(browser, movies, pages, require_matches=False, widgets_only=False):
     return shows, 1 if require_matches and incomplete else status
 
 
+def widget_batches(browser, movies):
+    """Read the public widgets once and keep the same history as the city fallback."""
+    try:
+        rows, errors = scan_direct_widgets(browser, movies)
+    except Exception as error:
+        rows, errors = [], [f"{type(error).__name__} {str(error)[:180]}"]
+    return [dict(source="BookMyShow", scope="widgets", movie=movie, complete=not errors,
+                 errors=errors, rows=[r for r in rows if r["movie"] == movie])
+            for movie in movies]
+
+
 def provider_batches(browser, movies, pages):
     """Watch the city first. Retain the two BMS widgets if a movie cannot be read."""
     batches, fallback = [], []
@@ -179,13 +190,7 @@ def provider_batches(browser, movies, pages):
                 continue
         fallback.append(movie)
     if fallback:
-        try:
-            rows, errors = scan_direct_widgets(browser, fallback)
-        except Exception as error:
-            rows, errors = [], [str(error)]
-        for movie in fallback:
-            batches.append(dict(source="BookMyShow", scope="widgets", movie=movie, complete=not errors,
-                                errors=errors, rows=[r for r in rows if r["movie"] == movie]))
+        batches.extend(widget_batches(browser, fallback))
     for movie in movies:
         try:
             url = pages["District"][movie]
@@ -236,28 +241,27 @@ def main():
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         with p.chromium.launch(headless=True, executable_path=os.environ.get("CHROMIUM_PATH")) as browser:
+            checked_at = datetime.now(IST).isoformat()
             if args.bookmyshow_widgets:
-                shows, status = scan(browser, movies, pages, args.require_matches, True)
-                partial = bool(status)
+                batches = widget_batches(browser, movies)
             else:
-                checked_at = datetime.now(IST).isoformat()
                 batches = provider_batches(browser, movies, pages)
-                for batch in batches:
-                    batch["checked_at"] = checked_at
-                if args.snapshot:
-                    args.snapshot.write_text(json.dumps(batches))
-                shows = [r for batch in batches for r in batch["rows"]]
-                for batch in batches:
-                    scope = " " + batch["scope"] if "scope" in batch else ""
-                    venues = len({r["venue"] for r in batch["rows"]})
-                    label = f"{batch['source']}{scope} · {batch['movie']}"
-                    level = "notice" if batch["complete"] else "warning"
-                    reason = "" if batch["complete"] else " · UNKNOWN · " + batch["errors"][0]
-                    print(f"::{level}::{label} · {len(batch['rows'])} listings at {venues} cinemas{reason}", flush=True)
-                partial = not all(batch["complete"] for batch in batches)
-                status = int(not any(batch["complete"] for batch in batches))
-                if args.require_matches and any(not b["rows"] or not b["complete"] for b in batches):
-                    status = 1
+    for batch in batches:
+        batch["checked_at"] = checked_at
+    if args.snapshot:
+        args.snapshot.write_text(json.dumps(batches))
+    shows = [r for batch in batches for r in batch["rows"]]
+    for batch in batches:
+        scope = " " + batch["scope"] if "scope" in batch else ""
+        venues = len({r["venue"] for r in batch["rows"]})
+        label = f"{batch['source']}{scope} · {batch['movie']}"
+        level = "notice" if batch["complete"] else "warning"
+        reason = "" if batch["complete"] else " · UNKNOWN · " + batch["errors"][0]
+        print(f"::{level}::{label} · {len(batch['rows'])} listings at {venues} cinemas{reason}", flush=True)
+    partial = not all(batch["complete"] for batch in batches)
+    status = int(not any(batch["complete"] for batch in batches))
+    if args.require_matches and any(not b["rows"] or not b["complete"] for b in batches):
+        status = 1
     for row in sorted(shows, key=format_order):
         print(f"{row.get('format') or 'Format not listed'} · {row.get('language') or 'Language not listed'}"
               f" · {row['movie']} · {row['venue']} · {row['at']} · {portal_for(row['url'])}")

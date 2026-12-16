@@ -9,7 +9,7 @@ Telegram alerts come from two public listing providers.
 
 Check the annotations in **Actions → Movie title alerts**. A successful run can have partial coverage. On 13 December 2026, the development computer could read the citywide BookMyShow listings. The [GitHub-hosted runner](https://github.com/Karthik5006/movie-tracker/actions/runs/49060911580) received HTTP 403 from the city pages on both providers.
 
-When BookMyShow city results are incomplete, the hosted job also checks the Allu and Prasads widgets served directly by `cinemas.bookmyshow.com`. Each widget identifies its venue through a domain parameter. No cinema website is opened. An **UNKNOWN** result means the corresponding schedule could not be verified.
+Scheduled runs and manual or external triggers with a blank `city_snapshot` read only the Allu and Prasads widgets on `cinemas.bookmyshow.com`. They skip city pages and seat maps. These widgets still provide direct BookMyShow booking links, but alerts show **Seats unverified**. A failed widget check cannot trigger an alert. A nonempty `city_snapshot` uses only the supplied city schedule and shares the same history and Telegram delivery steps.
 
 ### Citywide BookMyShow and District checks on a second computer
 
@@ -24,7 +24,7 @@ The first command requests a read-only Actions report. The second starts a scan 
 
 ## Alerts and history
 
-GitHub requests a scan every five minutes starting at minute 2. It may delay or omit runs. Runs on the default branch serialize updates to the existing SQLite database in the `cinema-date-state` branch.
+GitHub requests widget checks every 15 minutes at minutes 7, 22, 37 and 52. External triggers keep their own timing. It may delay or omit runs. Runs on the default branch serialize updates to the existing SQLite database in the `cinema-date-state` branch.
 
 - Alerts cover additions detected in the current scan. Each movie has a separate starting schedule for the BookMyShow city pages, the BookMyShow widgets and District. The first complete check after upgrading or after a gap longer than 45 minutes records a fresh schedule silently. Partial reads cannot trigger a notification.
 - Each future listing is remembered as soon as it is observed. The tracker compares the number of simultaneous performances for a movie, cinema and start time with the highest number already seen. A replacement ID, a label change, a show returning or seats reopening cannot by itself increase that count. A genuinely additional screening at an existing time can qualify. Cinema names are normalized across providers, but different spellings can still be treated as separate venues.
@@ -44,7 +44,7 @@ Every linked time opens that performance’s BookMyShow or District seat layout.
 
 Edit `config.json` to change movies. Each title needs the provider’s public Hyderabad movie page under `movie_pages.BookMyShow` and `movie_pages.District`. An empty watchlist pauses the tracker.
 
-For a read-only run select **Run workflow** on `main` and enable **Read the providers without changing history or sending Telegram alerts**. Download **Hyderabad-showtimes** from that run's artifacts within two days. Open the HTML file to filter by format, screen details, language, source, title, venue or date. Regular scheduled runs store no report artifact.
+For a read-only run select **Run workflow** on `main` and enable **Inspect without changing history or sending Telegram alerts**. Download **Hyderabad-showtimes** from that run's artifacts within two days. Open the HTML file to filter by format, screen details, language, source, title, venue or date. Regular scheduled runs store no report artifact.
 
 ## Local checks
 
@@ -54,7 +54,7 @@ Use Python 3.12 or newer. Set `CHROMIUM_PATH` if Chrome or Chromium is installed
 python -m pip install -r requirements.txt
 python -m playwright install --with-deps chromium
 RUN_BROWSER_TESTS=true python -m unittest discover -s tests -v
-python watch.py inspect --report /tmp/Hyderabad-showtimes.html
+python watch.py inspect --bookmyshow-widgets --snapshot /tmp/providers.json --report /tmp/Hyderabad-showtimes.html
 ```
 
-Local inspection has no notification side effects. The test branch also checks live providers on GitHub and replays listings into an in-memory database with a simulated Telegram sender. The browser step receives no Telegram credentials.
+Local inspection has no notification side effects. Omit `--bookmyshow-widgets` locally to try both city providers. The test branch checks the two live widgets on GitHub and replays listings into an in-memory database with a simulated Telegram sender. The browser step receives no Telegram credentials.
