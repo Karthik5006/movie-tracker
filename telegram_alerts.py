@@ -64,7 +64,7 @@ def time_slot(row):
     return hashlib.sha256(json.dumps(slot).encode()).digest()[:16]
 
 
-def render(groups):
+def render(groups, checked=None):
     """Share headings but keep each performance linked to its own seats."""
     blocks = {}
     for key, (row, sources) in sorted(groups.items(), key=lambda pair: format_order(pair[1][0])):
@@ -79,6 +79,8 @@ def render(groups):
         blocks.setdefault((heading, title), []).append((key, line))
 
     lines = ["🎬 New Hyderabad shows · IST"]
+    if checked:
+        lines.append(f"Scan started {checked.astimezone(IST):%d %b, %I:%M %p}")
     included, last = [], None
     for (heading, title), entries in blocks.items():
         prefix = [] if heading == last else ["\n<b>" + escape(" · ".join(heading)) + "</b>"]
@@ -184,7 +186,9 @@ def deliver_snapshot(db, batches, notify=send, now=None, inspect_seats=None):
             candidates = {k: pair for k, pair in candidates.items() if bookable(pair[0])}
         if not candidates:
             return 0
-        message, keys = render(candidates)
+        checked = min((datetime.fromisoformat(b["checked_at"]) for b in batches if "checked_at" in b),
+                      default=now)
+        message, keys = render(candidates, checked)
     notify(message)
     return len(keys)
 

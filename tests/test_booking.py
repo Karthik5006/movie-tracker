@@ -65,6 +65,7 @@ class BookingTests(unittest.TestCase):
         scan(10, ROW.copy(), dict(ROW, session="7998"))
         self.assertEqual(len(checked), 2)
         self.assertEqual(len(messages), 1)
+        self.assertIn("Scan started 16 Dec, 11:05 AM", messages[0])
         self.assertIn("23 available seats shown", messages[0])
         self.assertIn("https://in.bookmyshow.com/movies/hyd/seat-layout/ET10/ALUC/7997/20991216", messages[0])
         self.assertNotIn("iframe", messages[0])
