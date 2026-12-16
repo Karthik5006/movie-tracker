@@ -11,20 +11,25 @@ Check the annotations in **Actions → Movie title alerts**. A successful run ca
 
 Scheduled runs and manual or external triggers with a blank `city_snapshot` read only the Allu and Prasads widgets on `cinemas.bookmyshow.com`. They skip city pages and seat maps. These widgets still provide direct BookMyShow booking links, but alerts show **Seats unverified**. A failed widget check cannot trigger an alert. A nonempty `city_snapshot` uses only the supplied city schedule and shares the same history and Telegram delivery steps.
 
-### Citywide BookMyShow and District checks on a second computer
+### Manual citywide checks
 
-If GitHub cannot read the city listings, the free collector can run on a computer that can open them. The computer needs Python and Playwright as described below, the GitHub CLI signed in with workflow access, and this repository checked out with its GitHub remote. The computer must stay awake and connected. Closing the process or suspending a cloud workspace interrupts city checks. GitHub-hosted checks continue independently.
+Citywide checks run on demand. The hosted schedule never starts the collector. Run one of these commands from the checkout on a computer that can access both providers, with Python and Playwright installed and the GitHub CLI signed in with workflow access.
 
 ```sh
+# Request read-only reports for the available city schedules
 python city_watch.py --inspect-only
-python city_watch.py --repeat
+
+# Send one citywide scan to the regular new-show alert workflow
+python city_watch.py
 ```
 
-The first command requests a read-only Actions report. The second starts a scan every five minutes until stopped with Ctrl+C. Omit `--repeat` for one scan. The collector submits completed movie schedules to the same Actions workflow as compressed public listings. Only use a trusted computer with a trusted checkout. Treat workflow inputs as public. Telegram credentials and delivery history stay on GitHub. Snapshots expire after 30 minutes. A movie that exceeds the dispatch size limit or fails to load is reported by the collector.
+Both commands exit after one sweep. Keep the computer online until the uploads finish. For read-only results, open each collector run in Actions and download its **Hyderabad-showtimes** artifact. A city alert check after a gap of more than 45 minutes establishes a silent baseline. Run a second alert check within 45 minutes to detect additions. A read-only report leaves alert history unchanged.
+
+The collector submits completed movie schedules to the same Actions workflow as compressed public listings. Only use a trusted computer with a trusted checkout. Treat workflow inputs as public. Telegram credentials and delivery history stay on GitHub. Snapshots expire after 30 minutes. A movie that exceeds the dispatch size limit or fails to load is reported by the collector.
 
 ## Alerts and history
 
-GitHub requests widget checks every 15 minutes at minutes 7, 22, 37 and 52. External triggers keep their own timing. It may delay or omit runs. Runs on the default branch serialize updates to the existing SQLite database in the `cinema-date-state` branch.
+GitHub requests widget checks every 15 minutes at minutes 7, 22, 37 and 52. GitHub may delay or omit runs. External triggers keep their own timing. Runs on the default branch serialize updates to the existing SQLite database in the `cinema-date-state` branch.
 
 - Alerts cover additions detected in the current scan. Each movie has a separate starting schedule for the BookMyShow city pages, the BookMyShow widgets and District. The first complete check after upgrading or after a gap longer than 45 minutes records a fresh schedule silently. Partial reads cannot trigger a notification.
 - Each future listing is remembered as soon as it is observed. The tracker compares the number of simultaneous performances for a movie, cinema and start time with the highest number already seen. A replacement ID, a label change, a show returning or seats reopening cannot by itself increase that count. A genuinely additional screening at an existing time can qualify. Cinema names are normalized across providers, but different spellings can still be treated as separate venues.
@@ -36,7 +41,7 @@ GitHub requests widget checks every 15 minutes at minutes 7, 22, 37 and 52. Exte
 
 Every linked time opens that performance’s BookMyShow or District seat layout. Widget URLs stay internal. A time without a verified session link cannot trigger a Telegram alert. District may require sign-in. A provider can change availability or expire a link after the check.
 
-- BookMyShow checks up to four new sessions per scan with a 20-second budget. It counts seats explicitly marked Available across all rows in the accessibility view. Some fully booked rows and sections are absent, so there is no reliable occupancy percentage. If a complete count is unavailable, the message shows the best published price-class status or “Seats unverified”. The city collector compares consecutive scans in memory and skips maps on startup.
+- BookMyShow checks up to four new sessions per scan with a 20-second budget. It counts seats explicitly marked Available across all rows in the accessibility view. Some fully booked rows and sections are absent, so there is no reliable occupancy percentage. If a complete count is unavailable, the message shows the best published price-class status or “Seats unverified”. Single sweeps use published class labels. Detailed seat-grid checks require consecutive scans in the same collector process. No repeating collector is scheduled.
 - District supplies a count and capacity on its movie page. Both must agree with the sums across price categories. The collector reads the selected District schedule and its published dates. It does not enumerate every District filter combination.
 - Confirmed sold-out, disabled or zero-availability screenings enter history silently. An unknown seat status can still appear in a new-show alert. No check reserves tickets. A count can change before Telegram delivers the message.
 
